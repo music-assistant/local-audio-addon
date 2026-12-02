@@ -165,9 +165,8 @@ configuration page and is included in Home Assistant backups.
 ## Choosing the port
 
 The player listens on port 8928, and the server connects back to it there. If
-something else on this machine already uses that port, for example another
-player, set **Port** to another one between 1024 and 65535 and leave it empty
-otherwise.
+something else on this machine already uses that port, set **Port** to another
+one between 1024 and 65535 and leave it empty otherwise.
 
 ## If the sound breaks up
 

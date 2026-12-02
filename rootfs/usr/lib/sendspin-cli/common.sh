@@ -322,10 +322,15 @@ sendspin::read_options() {
     fi
 
     # Two listeners cannot share a port: the pairing token endpoint is served on
-    # its own, and the player defaults to 8928 when SENDSPIN_PORT is unset.
+    # its own, and the player defaults to 8928 when SENDSPIN_PORT is unset. Only
+    # where the endpoint will be served, which local_pairing_endpoint below
+    # decides the same way. The add-on's schema cannot refuse this one, so the
+    # message names the settings as well as the variables.
     if [ "${SENDSPIN_LOCAL_PAIRING}" = true ] \
+        && { [ "${SENDSPIN_LOCAL_PAIRING_ADDRESS}" != "${HASSIO_ADDRESS}" ] \
+            || sendspin::has_local_address "${HASSIO_ADDRESS}"; } \
         && [ "$((10#${SENDSPIN_PORT:-${SENDSPIN_DEFAULT_PORT}}))" -eq "$((10#${SENDSPIN_LOCAL_PAIRING_PORT}))" ]; then
-        sendspin::log "SENDSPIN_PORT and SENDSPIN_LOCAL_PAIRING_PORT are both $((10#${SENDSPIN_PORT:-${SENDSPIN_DEFAULT_PORT}})), but they are two listeners."
+        sendspin::log "The player port and the local pairing port are both $((10#${SENDSPIN_PORT:-${SENDSPIN_DEFAULT_PORT}})), but they are two listeners: change SENDSPIN_PORT or SENDSPIN_LOCAL_PAIRING_PORT (Port or Local pairing port in the app)."
         exit 1
     fi
 

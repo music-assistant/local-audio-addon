@@ -145,9 +145,11 @@ To run two of these on one machine, give each container its own `/data` volume,
 which is what gives each its own keypair. Two players sharing one volume share
 one identity, and every server-side setting lands on whichever connected last.
 Both also need `network_mode: host`, so the second one needs its own
-`SENDSPIN_PORT` (the default is 8928). The bundled `avahi-daemon` of a second
-container would be another responder on port 5353, so give the second player the
-Avahi of the host instead, see [Discovery, Avahi and D-Bus](#discovery-avahi-and-d-bus).
+`SENDSPIN_PORT` (the default is 8928). Each container's bundled `avahi-daemon`
+would be another responder on port 5353, so on a host that runs Avahi mount its
+bus into both, and on one that does not, point the second player at its server
+with `SENDSPIN_SERVER` instead of having it discovered, see
+[Discovery, Avahi and D-Bus](#discovery-avahi-and-d-bus).
 
 The two sound-server backends also read the environment their own client
 libraries define — `PULSE_SERVER`, `PULSE_COOKIE` and `PIPEWIRE_REMOTE` — which

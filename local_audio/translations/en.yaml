@@ -56,9 +56,8 @@ configuration:
     name: Port
     description: >-
       The port the player listens on, between 1024 and 65535, and 8928 when left
-      empty. Change it only if something else on this machine already uses 8928,
-      for example another player. The server connects back to the player on this
-      port.
+      empty. Change it only if something else on this machine already uses 8928.
+      The server connects back to the player on this port.
   allow_unpaired:
     name: Let unpaired servers play
     description: >-

@@ -4,8 +4,8 @@
 
 - A new **Port** setting (and `SENDSPIN_PORT` under Compose) chooses the port
   the player listens on, between 1024 and 65535, defaulting to 8928 when left
-  empty. Change it if something else on the same host already uses 8928, such
-  as a second player (#61, thanks @florian-asche).
+  empty. Change it if something else on the same host already uses 8928 (#61,
+  thanks @florian-asche).
 
 ## 0.3.0
 

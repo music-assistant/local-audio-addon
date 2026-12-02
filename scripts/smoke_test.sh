@@ -1515,7 +1515,7 @@ check_port() {
         fail 'the same port for the player and the pairing token left the container running'
     }
     assert_exit_code "$container" 1 'the container exits 1 when two listeners are given one port'
-    assert_log "$container" 'SENDSPIN_PORT and SENDSPIN_LOCAL_PAIRING_PORT are both 8931' \
+    assert_log "$container" 'The player port and the local pairing port are both 8931' \
         'the log names both, and why'
 
     step 'the default player port as the pairing port'
@@ -1527,8 +1527,15 @@ check_port() {
         fail 'setting the pairing port to the default player port 8928 left the container running'
     }
     assert_exit_code "$container" 1 'the container exits 1 when the pairing port collides with default 8928'
-    assert_log "$container" 'SENDSPIN_PORT and SENDSPIN_LOCAL_PAIRING_PORT are both 8928' \
+    assert_log "$container" 'The player port and the local pairing port are both 8928' \
         'the log names the collision against the default player port'
+
+    # The same two numbers with nothing served on the second one are not a collision.
+    step 'the pairing port as the player port, with local pairing off'
+    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" 'port=8929' 'local_pairing=false'
+    container=$PLAYER
+    assert_log "$container" 'listening on port 8929' \
+        'a port the pairing endpoint is not serving is free for the player'
 }
 
 # The value Compose has and the add-on deliberately does not. Add-on mode is served it by the
