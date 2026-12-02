@@ -13,7 +13,7 @@ fi
 # in but is not serving. Nothing here owns that directory, so clearing its pid
 # file or binding a second system bus over its socket path would reach out of
 # the container.
-if mountpoint -q "${SYSTEM_BUS_DIR}"; then
+if sendspin::bus_dir_is_mounted; then
     sendspin::log "${SYSTEM_BUS_DIR} is bind-mounted but has no socket: not starting a bundled dbus over the host's."
     exec /command/s6-pause
 fi

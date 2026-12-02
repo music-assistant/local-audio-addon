@@ -11,4 +11,9 @@ fi
 
 sendspin::wait_for_socket "${SYSTEM_BUS_SOCKET}"
 
+# Like dbus's pid file, /run lives in the container's writable layer and
+# survives an unclean stop; a stale pid matching a reused low PID inside the
+# container would make avahi-daemon refuse to start.
+rm -f /run/avahi-daemon/pid "${AVAHI_SOCKET}"
+
 exec avahi-daemon
