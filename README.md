@@ -296,9 +296,9 @@ to.
 Only Compose deployments are affected, and only those setting `SENDSPIN_OUTPUT`
 to exactly `pulse` or `pipewire`. Those two names used to fall through to ALSA's
 plugin PCMs of the same name; they now select the native backends, which reach
-the same server by a different route. The player says so in its log at every
-start. Nothing needs changing to keep working, and `alsa:pulse` and
-`alsa:pipewire` are the way back to the old behaviour if you want it.
+the same server directly without an ALSA plugin layer (this image no longer
+bundles `libasound2-plugins`). The player says so in its log at every start, and
+nothing needs changing to keep working.
 
 The Home Assistant app is unaffected: it offers no output option, and the
 `pulse` it plays to is its own choice rather than a name a user wrote, so it
