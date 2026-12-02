@@ -1,9 +1,14 @@
 # shellcheck shell=bash
 # Paths, option reading and the bundled-daemon decision, shared by the s6
-# services and the container health check.
+# services.
 
-# shellcheck source=usr/lib/sendspin-cli/paths.sh
-source "${BASH_SOURCE[0]%/*}/paths.sh"
+if [[ ${BASH_SOURCE[0]} == */* ]]; then
+    # shellcheck source=usr/lib/sendspin-cli/paths.sh
+    source "${BASH_SOURCE[0]%/*}/paths.sh"
+else
+    # shellcheck source=usr/lib/sendspin-cli/paths.sh
+    source ./paths.sh
+fi
 
 readonly SENDSPIN_RUN_DIR=/run/sendspin-cli
 readonly SENDSPIN_CONF=/run/sendspin-cli/sendspin-cli.conf
@@ -45,8 +50,8 @@ sendspin::read_options() {
     # SUPERVISOR_TOKEN is injected by the Supervisor, and it is what bashio
     # needs: bashio reads the options from the Supervisor API, not from
     # /data/options.json. sendspin-init calls with --refresh to fetch once and
-    # cache the JSON snapshot so sendspin-cli/run does not re-source bashio or
-    # make a second Supervisor HTTP call.
+    # cache the JSON snapshot so sendspin-cli/run does not have to re-source
+    # bashio's library tree on every start.
     if [ -n "${SUPERVISOR_TOKEN:-}" ]; then
         if [ "${refresh}" = true ] || [ ! -f "${SENDSPIN_OPTIONS_CACHE}" ]; then
             source /usr/lib/bashio/bashio.sh
@@ -105,7 +110,7 @@ sendspin::read_options() {
                 (.input // ""),
                 (.input_source // ""),
                 (.input_card_profile // "")
-            ] | map(tostring + "\u0000") | add
+            ] | map((tostring | gsub("\u0000"; "")) + "\u0000") | add
         ' <<< "${config}")
 
         # Not an add-on option: only the smoke suite sets it, because its
@@ -392,8 +397,8 @@ sendspin::decide_daemons() {
         printf 'no\n' > "${SENDSPIN_DAEMON_DECISION}"
         sendspin::log 'A fixed server is configured, which suppresses the mDNS advertisement: the bundled dbus and avahi-daemon stay down.'
     elif sendspin::bus_dir_is_mounted; then
-        printf 'no\n' > "${SENDSPIN_DAEMON_DECISION}"
-        sendspin::log "${SYSTEM_BUS_DIR} is bind-mounted but has no socket: not starting a bundled dbus over the host's; the bundled dbus and avahi-daemon stay down."
+        sendspin::log "${SYSTEM_BUS_DIR} is bind-mounted but has no socket at ${SYSTEM_BUS_SOCKET}: refusing to start a bundled dbus over the host's or run without mDNS."
+        exit 1
     elif [ -n "${SENDSPIN_SERVER}" ]; then
         printf 'yes\n' > "${SENDSPIN_DAEMON_DECISION}"
         sendspin::log 'Starting the bundled dbus and avahi-daemon: the mdns: server value needs mDNS to resolve the server.'
