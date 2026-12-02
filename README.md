@@ -15,6 +15,40 @@ Discovery and playback are local-network only. There is no reverse-proxy,
 HTTPS or overlay-network story, and deployments other than Docker Compose and
 the Home Assistant app are not supported.
 
+## Standalone Docker Compose project
+
+`docker-compose.standalone.yml` and `.env.example` are a ready-to-use project for
+a Linux host with Docker, using the published image. It is not meant for Home
+Assistant OS, which installs the [Home Assistant app](#home-assistant-app).
+
+```sh
+cp .env.example .env
+docker compose -f docker-compose.standalone.yml up -d
+docker compose -f docker-compose.standalone.yml logs -f
+```
+
+It differs from `docker-compose.yml` in these ways:
+
+- **The player runs as a regular user**, `LOCAL_AUDIO_USER_ID` and
+  `LOCAL_AUDIO_USER_GROUP` (1000 by default), which must be allowed to use the
+  audio socket of the host. The image needs to support `SENDSPIN_USER_ID`.
+- **It announces itself through the Avahi of the host**, over the mounted D-Bus
+  socket, so Avahi has to run on the host. Without it, set `SENDSPIN_SERVER`. On
+  hosts with AppArmor (for example Ubuntu) `docker-default` blocks the
+  registration, so the file sets `apparmor=unconfined`, which removes the AppArmor
+  protection of the container.
+- **It is named after the host** unless `SENDSPIN_NAME` is set.
+- **The control socket is on the host**, as `control.sock` in
+  `LOCAL_AUDIO_SOCKET_DIR` (default `/run/sendspin-cli/socket`), mode `0600` and
+  owned by the user above.
+- **A second player** on the same host needs its own `SENDSPIN_PORT`, its own
+  `LOCAL_AUDIO_SOCKET_DIR` and its own project name (`-p`), which gives it its own
+  `/data` volume.
+
+The other options are the `SENDSPIN_*` variables of the table above, set in the
+`.env`. A server has to pair with the player before it can play, see
+[Pairing](#pairing).
+
 ## Quickstart with Docker Compose
 
 ```sh
@@ -33,7 +67,7 @@ I mdns: advertising _sendspin._tcp. as "Living Room" on port 8928 (path /sendspi
 the player is waiting to be picked up in Music Assistant's Sendspin provider,
 which then has to pair with it before it can play — see [Pairing](#pairing).
 
-This image's own configuration is eighteen environment variables, all optional:
+This image's own configuration is nineteen environment variables, all optional:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -43,6 +77,7 @@ This image's own configuration is eighteen environment variables, all optional:
 | `SENDSPIN_SERVER` | unset | Dial out to one server instead of being discovered |
 | `SENDSPIN_BUFFER_MS` | unset (the player uses 100) | How much audio the output keeps buffered, `10`–`2000` |
 | `SENDSPIN_SOCKET_DIR` | `/run/sendspin-cli/socket` | Directory in the container where the player creates `control.sock`, Compose only |
+| `SENDSPIN_PORT` | unset (the player uses `8928`) | The port the player listens on, `1024`–`65535` |
 | `SENDSPIN_HOOK_START` | unset | A command run when a stream starts |
 | `SENDSPIN_HOOK_STOP` | unset | A command run when a stream stops |
 | `SENDSPIN_ALLOW_UNPAIRED` | `false` | `true` lets any server play without pairing |
@@ -144,8 +179,12 @@ the player anyway, with one line in the log saying the value is ignored.
 To run two of these on one machine, give each container its own `/data` volume,
 which is what gives each its own keypair. Two players sharing one volume share
 one identity, and every server-side setting lands on whichever connected last.
-Both also need `network_mode: host` and port 8928, so in practice the second one
-belongs on another machine.
+Both also need `network_mode: host`, so the second one needs its own
+`SENDSPIN_PORT` (the default is 8928). Each container's bundled `avahi-daemon`
+would be another responder on port 5353, so on a host that runs Avahi mount its
+bus into both, and on one that does not, point the second player at its server
+with `SENDSPIN_SERVER` instead of having it discovered, see
+[Discovery, Avahi and D-Bus](#discovery-avahi-and-d-bus).
 
 The two sound-server backends also read the environment their own client
 libraries define — `PULSE_SERVER`, `PULSE_COOKIE` and `PIPEWIRE_REMOTE` — which
@@ -360,7 +399,7 @@ passing the matching digest, which is what CI does per architecture. A plain
 
 `local_audio/` is the app manifest, wrapping this same image, so the runtime
 behaviour described above is shared. It reads its `name`, `log_level`, `input`,
-`input_source`, `input_card_profile`, `server`, `buffer_ms`, `allow_unpaired`,
+`input_source`, `input_card_profile`, `server`, `buffer_ms`, `port`, `allow_unpaired`,
 `local_pairing`, `local_pairing_port`, `hook_start` and `hook_stop` from the app
 options instead of the environment.
 

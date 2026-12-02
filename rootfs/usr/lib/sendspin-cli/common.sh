@@ -22,6 +22,7 @@ readonly PULSE_CLIENT_CONF=/etc/pulse/client.conf
 # Home Assistant OS's hassio bridge, which only the host and its containers can
 # reach. Music Assistant fetches the pairing token from here and nowhere else.
 readonly HASSIO_ADDRESS=172.30.32.1
+readonly SENDSPIN_DEFAULT_PORT=8928
 readonly LOCAL_PAIRING_DEFAULT_PORT=8929
 
 sendspin::log() {
@@ -29,7 +30,7 @@ sendspin::log() {
 }
 
 # Populate SENDSPIN_NAME, SENDSPIN_OUTPUT, SENDSPIN_LOG_LEVEL, SENDSPIN_SERVER,
-# SENDSPIN_BUFFER_MS, SENDSPIN_AUDIO_FORMAT, SENDSPIN_ALLOW_UNPAIRED, SENDSPIN_INPUT,
+# SENDSPIN_BUFFER_MS, SENDSPIN_PORT, SENDSPIN_AUDIO_FORMAT, SENDSPIN_ALLOW_UNPAIRED, SENDSPIN_INPUT,
 # SENDSPIN_INPUT_CARD_PROFILE,
 # SENDSPIN_HOOK_START, SENDSPIN_HOOK_STOP, SENDSPIN_LOCAL_PAIRING,
 # SENDSPIN_LOCAL_PAIRING_ADDRESS, SENDSPIN_LOCAL_PAIRING_PORT,
@@ -87,6 +88,7 @@ sendspin::read_options() {
             IFS= read -r -d '' SENDSPIN_LOG_LEVEL
             IFS= read -r -d '' SENDSPIN_SERVER
             IFS= read -r -d '' SENDSPIN_BUFFER_MS
+            IFS= read -r -d '' SENDSPIN_PORT
             IFS= read -r -d '' SENDSPIN_ALLOW_UNPAIRED
             IFS= read -r -d '' SENDSPIN_HOOK_START
             IFS= read -r -d '' SENDSPIN_HOOK_STOP
@@ -102,6 +104,7 @@ sendspin::read_options() {
                 (.log_level // ""),
                 (.server // ""),
                 (.buffer_ms // ""),
+                (.port // ""),
                 (.allow_unpaired // ""),
                 (.hook_start // ""),
                 (.hook_stop // ""),
@@ -150,6 +153,11 @@ sendspin::read_options() {
     # this repo's to keep in step with upstream's for good.
     SENDSPIN_BUFFER_MS="${SENDSPIN_BUFFER_MS:-}"
 
+    # Left empty for the same reason: the run script writes `port` only when it
+    # has a value, so the player's own default (8928) stands. The add-on's
+    # `port` option arrives above; under Compose it is the environment variable.
+    SENDSPIN_PORT="${SENDSPIN_PORT:-}"
+
     # Read from the environment in both branches because it is not an add-on
     # option. A pinned `audio-format` the output cannot advertise refuses to
     # start the player, and the add-on plays through Home Assistant's
@@ -190,7 +198,7 @@ sendspin::read_options() {
     # values are shell commands by design, so there is nothing to sanitise
     # within a line: whoever may set an option may already run what they like.
     for name in SENDSPIN_NAME SENDSPIN_OUTPUT SENDSPIN_LOG_LEVEL SENDSPIN_SERVER \
-        SENDSPIN_BUFFER_MS SENDSPIN_AUDIO_FORMAT SENDSPIN_ALLOW_UNPAIRED SENDSPIN_INPUT \
+        SENDSPIN_BUFFER_MS SENDSPIN_PORT SENDSPIN_AUDIO_FORMAT SENDSPIN_ALLOW_UNPAIRED SENDSPIN_INPUT \
         SENDSPIN_INPUT_CARD_PROFILE SENDSPIN_HOOK_START SENDSPIN_HOOK_STOP SENDSPIN_LOCAL_PAIRING \
         SENDSPIN_LOCAL_PAIRING_ADDRESS SENDSPIN_LOCAL_PAIRING_PORT \
         SENDSPIN_KEEP_OUTPUT_ALIVE SENDSPIN_RELEASE_DEVICE SENDSPIN_ALSA_MIXER \
@@ -292,6 +300,37 @@ sendspin::read_options() {
         || [ "$((10#${SENDSPIN_LOCAL_PAIRING_PORT}))" -lt 1024 ] \
         || [ "$((10#${SENDSPIN_LOCAL_PAIRING_PORT}))" -gt 65535 ]; then
         sendspin::log "SENDSPIN_LOCAL_PAIRING_PORT is ${SENDSPIN_LOCAL_PAIRING_PORT}, outside 1024 to 65535."
+        exit 1
+    fi
+
+    # The player's own port: the same range as the add-on's `port` schema, and
+    # the same shape and reasons as the pairing port above (the 64-bit wrap
+    # guard, `10#` against a leading zero read as octal).
+    if [ -n "${SENDSPIN_PORT}" ]; then
+        case ${SENDSPIN_PORT} in
+            *[!0-9]*)
+                sendspin::log "SENDSPIN_PORT is \"${SENDSPIN_PORT}\", which is not a port number."
+                exit 1
+                ;;
+        esac
+        if [ "${#SENDSPIN_PORT}" -gt 5 ] \
+            || [ "$((10#${SENDSPIN_PORT}))" -lt 1024 ] \
+            || [ "$((10#${SENDSPIN_PORT}))" -gt 65535 ]; then
+            sendspin::log "SENDSPIN_PORT is ${SENDSPIN_PORT}, outside 1024 to 65535."
+            exit 1
+        fi
+    fi
+
+    # Two listeners cannot share a port: the pairing token endpoint is served on
+    # its own, and the player defaults to 8928 when SENDSPIN_PORT is unset. Only
+    # where the endpoint will be served, which local_pairing_endpoint below
+    # decides the same way. The add-on's schema cannot refuse this one, so the
+    # message names the settings as well as the variables.
+    if [ "${SENDSPIN_LOCAL_PAIRING}" = true ] \
+        && { [ "${SENDSPIN_LOCAL_PAIRING_ADDRESS}" != "${HASSIO_ADDRESS}" ] \
+            || sendspin::has_local_address "${HASSIO_ADDRESS}"; } \
+        && [ "$((10#${SENDSPIN_PORT:-${SENDSPIN_DEFAULT_PORT}}))" -eq "$((10#${SENDSPIN_LOCAL_PAIRING_PORT}))" ]; then
+        sendspin::log "The player port and the local pairing port are both $((10#${SENDSPIN_PORT:-${SENDSPIN_DEFAULT_PORT}})), but they are two listeners: change SENDSPIN_PORT or SENDSPIN_LOCAL_PAIRING_PORT (Port or Local pairing port in the app)."
         exit 1
     fi
 
