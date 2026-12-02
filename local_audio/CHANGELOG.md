@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1
+## 0.3.2
 
 - The player's control socket now lives in its own directory,
   `/run/sendspin-cli/socket/control.sock` (configurable via
