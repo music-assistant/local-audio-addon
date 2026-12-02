@@ -14,6 +14,8 @@ readonly SENDSPIN_RUN_DIR=/run/sendspin-cli
 readonly SENDSPIN_CONF=/run/sendspin-cli/sendspin-cli.conf
 readonly SENDSPIN_OPTIONS_CACHE=/run/sendspin-cli/options.json
 readonly SENDSPIN_STATE_DIR=/data/state
+# HOME of a player that is not root, where the PulseAudio client keeps its files.
+readonly SENDSPIN_USER_HOME=/run/sendspin-cli/home
 readonly SYSTEM_BUS_DIR=/var/run/dbus
 readonly SYSTEM_BUS_SOCKET=/var/run/dbus/system_bus_socket
 readonly AVAHI_SOCKET=/run/avahi-daemon/socket
@@ -339,6 +341,28 @@ sendspin::read_options() {
         exit 1
     fi
 
+    # Compose only: the app has no option for it, and its AppArmor profile does
+    # not allow the switch.
+    SENDSPIN_USER_ID="${SENDSPIN_USER_ID:-}"
+    SENDSPIN_USER_GROUP="${SENDSPIN_USER_GROUP:-}"
+    if [ -n "${SUPERVISOR_TOKEN:-}" ]; then
+        SENDSPIN_USER_ID=''
+        SENDSPIN_USER_GROUP=''
+    fi
+    if [ -z "${SENDSPIN_USER_ID}" ] && [ -n "${SENDSPIN_USER_GROUP}" ]; then
+        sendspin::log 'SENDSPIN_USER_GROUP is set without SENDSPIN_USER_ID: set both, or neither.'
+        exit 1
+    fi
+    if [ -n "${SENDSPIN_USER_ID}" ]; then
+        : "${SENDSPIN_USER_GROUP:=${SENDSPIN_USER_ID}}"
+        for name in SENDSPIN_USER_ID SENDSPIN_USER_GROUP; do
+            if ! sendspin::is_user_id "${!name}"; then
+                sendspin::log "${name} is \"${!name}\", which is not a whole number from 1 to 65534."
+                exit 1
+            fi
+        done
+    fi
+
     # paths.sh takes this one straight from the environment. A relative value is
     # resolved by the player against s6's service directory and by the health
     # check against its own, so the socket would exist and never be found.
@@ -349,6 +373,50 @@ sendspin::read_options() {
             exit 1
             ;;
     esac
+}
+
+# Whether $1 can be the user or group id of the player: 1 to 65534. The length
+# test comes first, as for the buffer, so that arithmetic cannot wrap.
+sendspin::is_user_id() {
+    case $1 in
+        '' | *[!0-9]*) return 1 ;;
+    esac
+    [ "${#1}" -le 5 ] && [ "$((10#$1))" -ge 1 ] && [ "$((10#$1))" -le 65534 ]
+}
+
+# The supplementary groups of a player that is not root: `audio`, and the owners
+# of the ALSA device nodes, whose numbers on the host rarely match this image's.
+sendspin::player_groups() {
+    local groups node gid
+    groups=$(getent group audio | cut -d: -f3)
+    for node in /dev/snd/*; do
+        [ -c "${node}" ] || continue
+        gid=$(stat -c %g "${node}")
+        case ",${groups}," in
+            *",${gid},"*) ;;
+            *) [ "${gid}" -eq 0 ] || groups="${groups},${gid}" ;;
+        esac
+    done
+    printf '%s\n' "${groups}"
+}
+
+# Replace this process with the player. As root unless SENDSPIN_USER_ID is set,
+# in which case what the player writes to is handed to that user first, at every
+# start: Docker creates a missing bind mount as root.
+sendspin::exec_player() {
+    if [ -z "${SENDSPIN_USER_ID}" ]; then
+        exec sendspin-cli "$@"
+    fi
+
+    local uid=$((10#${SENDSPIN_USER_ID})) gid=$((10#${SENDSPIN_USER_GROUP}))
+
+    mkdir -p "${SENDSPIN_USER_HOME}"
+    chown -R "${uid}:${gid}" "${SENDSPIN_STATE_DIR}" "${SENDSPIN_USER_HOME}"
+    chown "${uid}:${gid}" "${SENDSPIN_SOCKET_DIR}" "${SENDSPIN_CONF}"
+
+    sendspin::log "Running the player as user ${uid}, group ${gid}."
+    export HOME="${SENDSPIN_USER_HOME}"
+    exec setpriv --reuid "${uid}" --regid "${gid}" --groups "$(sendspin::player_groups)" -- sendspin-cli "$@"
 }
 
 # Whether $1 is an IPv4 address of this network namespace. The add-on shares

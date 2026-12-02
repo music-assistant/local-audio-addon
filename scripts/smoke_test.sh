@@ -668,7 +668,7 @@ start_player() {
     local buffer_ms='' port='' audio_format='' legacy_id='' allow_unpaired='' input='' input_source=''
     local input_card_profile='' pulse=''
     local hook_start='' hook_stop=''
-    local local_pairing='' local_pairing_port='' local_pairing_address='' socket_dir=''
+    local local_pairing='' local_pairing_port='' local_pairing_address='' socket_dir='' user_id='' user_group=''
     local keep_output_alive='' release_device='' alsa_mixer='' alsa_mixer_curve=''
     local host_bus=''
     local pair key value
@@ -697,6 +697,8 @@ start_player() {
             local_pairing_port) local_pairing_port=$value ;;
             local_pairing_address) local_pairing_address=$value ;;
             socket_dir) socket_dir=$value ;;
+            user_id) user_id=$value ;;
+            user_group) user_group=$value ;;
             keep_output_alive) keep_output_alive=$value ;;
             release_device) release_device=$value ;;
             alsa_mixer) alsa_mixer=$value ;;
@@ -776,6 +778,9 @@ start_player() {
     if [ -n "$socket_dir" ]; then
         args+=(--env "SENDSPIN_SOCKET_DIR=$socket_dir")
     fi
+
+    if [ -n "$user_id" ]; then args+=(--env "SENDSPIN_USER_ID=$user_id"); fi
+    if [ -n "$user_group" ]; then args+=(--env "SENDSPIN_USER_GROUP=$user_group"); fi
 
     # `audio_format` is served here too, though it is not an add-on option: a check can then
     # assert that the add-on does not take it even when a Supervisor offers it, which is a
@@ -1593,6 +1598,41 @@ check_port() {
         'a port the pairing endpoint is not serving is free for the player'
 }
 
+# Who the player runs as. Compose only: the add-on ignores the variables. The health check and the
+# control socket have to keep working once the player is not root.
+check_player_user() {
+    local container expected owner value
+
+    expected='1234:1235'
+    [ "$MODE" = addon ] && expected='0:0'
+
+    step 'a player user'
+    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" 'user_id=1234' 'user_group=1235'
+    container=$PLAYER
+    client_id_of "$container" >/dev/null
+    wait_for_healthcheck "$container" "$BOOT_TIMEOUT_S" || {
+        show_logs "$container"
+        fail 'the health check failed with a player user set'
+    }
+    owner=$(docker exec "$container" stat -c %u:%g /run/sendspin-cli/socket/control.sock)
+    [ "$owner" = "$expected" ] || fail "the control socket belongs to $owner, not $expected"
+    pass "the control socket belongs to $expected"
+
+    [ "$MODE" = addon ] && return 0
+
+    for value in 0 abc 65535; do
+        step "the player user ${value}"
+        start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" "user_id=${value}"
+        container=$PLAYER
+        wait_for_exit "$container" "$EXIT_TIMEOUT_S" || {
+            show_logs "$container"
+            fail "a player user of ${value} left the container running"
+        }
+        assert_exit_code "$container" 1 "the container exits 1 on a player user of ${value}"
+        assert_log "$container" "SENDSPIN_USER_ID is \"${value}\"" 'the log names the value it refused'
+    done
+}
+
 # The value Compose has and the add-on deliberately does not. Add-on mode is served it by the
 # stand-in Supervisor and has to ignore it, which says "not an option here" far more firmly than
 # never offering it would. The format is one a device-less sink advertises, so what is under test
@@ -2357,6 +2397,7 @@ main() {
     check_buffer_ms
     check_control_socket_dir
     check_port
+    check_player_user
     check_compose_only_options
     check_allow_unpaired
     check_input
