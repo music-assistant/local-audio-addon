@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1
+
+- The player's control socket now lives in its own directory,
+  `/run/sendspin-cli/socket/control.sock` (configurable via
+  `SENDSPIN_SOCKET_DIR` under Compose), separate from the rendered
+  `sendspin-cli.conf` in `/run/sendspin-cli`. Any manual `sendspin-cli`
+  commands passing `--control-socket` need the new path (#61, thanks
+  @florian-asche).
+- The Home Assistant app maps its `app_config` folder over
+  `/run/sendspin-cli/socket`, allowing companion apps (such as voice
+  assistants) to reach `control.sock` without exposing the rendered player
+  configuration.
+
 ## 0.3.0
 
 Built on `sendspin-cli` v1.0.1, and through it `sendspin-cpp` v0.10.0.

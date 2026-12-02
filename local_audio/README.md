@@ -264,6 +264,13 @@ in its log, rather than retrying forever. Nothing is stuck: the next track opens
 the output afresh, so playing something new is the way back once whatever went
 missing is there again.
 
+## Controlling the player from another program
+
+The player's control socket, `control.sock`, is placed in the config folder of
+this app so another program — for example a voice assistant that lowers playback
+volume while it speaks — can reach it. Only the socket lives in that folder;
+the rendered player configuration stays private inside the container.
+
 ## Known rough edges
 
 This app is **experimental**. It works, but it has not been through wide testing
