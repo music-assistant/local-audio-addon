@@ -9,7 +9,9 @@ upstream and is built here from a pinned ref — it is never forked into this
 repository. What this repository adds is a container image, and the Home
 Assistant app manifest in `local_audio/` that wraps the same image.
 
-The image runs as root, like the Open Home Foundation's other app images.
+The image runs as root, like the Open Home Foundation's other app images. Under
+Compose the player alone can run as a regular user, see
+[Running the player as a regular user](#running-the-player-as-a-regular-user).
 
 Discovery and playback are local-network only. There is no reverse-proxy,
 HTTPS or overlay-network story, and deployments other than Docker Compose and
@@ -33,7 +35,7 @@ I mdns: advertising _sendspin._tcp. as "Living Room" on port 8928 (path /sendspi
 the player is waiting to be picked up in Music Assistant's Sendspin provider,
 which then has to pair with it before it can play — see [Pairing](#pairing).
 
-This image's own configuration is eighteen environment variables, all optional:
+This image's own configuration is twenty environment variables, all optional:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -43,6 +45,8 @@ This image's own configuration is eighteen environment variables, all optional:
 | `SENDSPIN_SERVER` | unset | Dial out to one server instead of being discovered |
 | `SENDSPIN_BUFFER_MS` | unset (the player uses 100) | How much audio the output keeps buffered, `10`–`2000` |
 | `SENDSPIN_SOCKET_DIR` | `/run/sendspin-cli/socket` | Directory in the container where the player creates `control.sock`, Compose only |
+| `SENDSPIN_USER_ID` | unset (root) | Run the player as this user, `1`–`65534`, Compose only |
+| `SENDSPIN_USER_GROUP` | `SENDSPIN_USER_ID` | Its group, Compose only |
 | `SENDSPIN_HOOK_START` | unset | A command run when a stream starts |
 | `SENDSPIN_HOOK_STOP` | unset | A command run when a stream stops |
 | `SENDSPIN_ALLOW_UNPAIRED` | `false` | `true` lets any server play without pairing |
@@ -527,6 +531,24 @@ What is shared is the whole control channel. The socket answers `pair-token` and
 can read the pairing token and confirm a pairing, where the token endpoint
 itself is bound to the Supervisor's bridge alone. Read-only is no barrier, since
 connecting to a socket is not a write to the folder.
+
+### Running the player as a regular user
+
+With `SENDSPIN_USER_ID` set (and optionally `SENDSPIN_USER_GROUP`), the container
+still starts as root, and only the player is switched to that user. Its state in
+`/data/state`, the control socket directory and the rendered configuration are
+handed to the user at every start, so nothing has to be prepared on the host. The
+control socket is then owned by that user, so a program running as the same user
+can open it. Hooks run as that user too.
+
+- The player gets the group `audio` and the groups that own the `/dev/snd` nodes.
+- A sound server socket and cookie mounted from the host have to be readable by
+  that user.
+- The bundled system bus only knows users listed in the image. With another id
+  than `1000`, mount the host's system bus instead.
+- Unset again, the player runs as root and keeps the same state.
+
+The Home Assistant app has no such setting.
 
 ## Cutting a release
 

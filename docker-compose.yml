@@ -46,6 +46,11 @@ services:
       # `docker exec ma-local-audio sendspin-cli -l` lists what this container
       # can actually see, sound-server sinks and nodes included.
       SENDSPIN_OUTPUT: default
+      # Run the player, and only the player, as this user instead of root. The
+      # control socket belongs to it. SENDSPIN_USER_GROUP defaults to the same
+      # number.
+      # SENDSPIN_USER_ID: 1000
+      # SENDSPIN_USER_GROUP: 1000
       # Paired with the socket mounts above, and read by the client libraries
       # rather than by this image. PULSE_COOKIE goes with the cookie mount, and
       # is left out where the server takes anonymous clients. The XDG_RUNTIME_DIR
