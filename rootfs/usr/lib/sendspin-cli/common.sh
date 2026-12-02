@@ -1,12 +1,19 @@
 # shellcheck shell=bash
 # Paths, option reading and the bundled-daemon decision, shared by the s6
-# services and the container health check.
+# services.
+
+if [[ ${BASH_SOURCE[0]} == */* ]]; then
+    # shellcheck source=usr/lib/sendspin-cli/paths.sh
+    source "${BASH_SOURCE[0]%/*}/paths.sh"
+else
+    # shellcheck source=usr/lib/sendspin-cli/paths.sh
+    source ./paths.sh
+fi
 
 readonly SENDSPIN_RUN_DIR=/run/sendspin-cli
 readonly SENDSPIN_CONF=/run/sendspin-cli/sendspin-cli.conf
+readonly SENDSPIN_OPTIONS_CACHE=/run/sendspin-cli/options.json
 readonly SENDSPIN_STATE_DIR=/data/state
-readonly SENDSPIN_CONTROL_SOCKET=/run/sendspin-cli/control.sock
-readonly SENDSPIN_DAEMON_DECISION=/run/sendspin-cli/bundled-daemons
 readonly SYSTEM_BUS_DIR=/var/run/dbus
 readonly SYSTEM_BUS_SOCKET=/var/run/dbus/system_bus_socket
 readonly AVAHI_SOCKET=/run/avahi-daemon/socket
@@ -34,36 +41,78 @@ sendspin::log() {
 # Stops the container on a value that would inject configuration keys, and on a
 # buffer the player would reject, rather than returning either to the caller.
 sendspin::read_options() {
-    local config name value
+    local refresh=false
+    if [ "${1:-}" = '--refresh' ]; then
+        refresh=true
+    fi
+    local config name value input input_source
 
     # SUPERVISOR_TOKEN is injected by the Supervisor, and it is what bashio
     # needs: bashio reads the options from the Supervisor API, not from
-    # /data/options.json.
+    # /data/options.json. sendspin-init calls with --refresh to fetch once and
+    # cache the JSON snapshot so sendspin-cli/run does not have to re-source
+    # bashio's library tree on every start.
     if [ -n "${SUPERVISOR_TOKEN:-}" ]; then
-        source /usr/lib/bashio/bashio.sh
+        if [ "${refresh}" = true ] || [ ! -f "${SENDSPIN_OPTIONS_CACHE}" ]; then
+            source /usr/lib/bashio/bashio.sh
 
-        # One fetch, so that an unreachable Supervisor stops the container
-        # rather than letting every key fall through to a default below.
-        config=$(bashio::addon.config) \
-            || bashio::exit.nok 'Could not read the add-on options from the Supervisor.'
+            # One fetch, so that an unreachable Supervisor stops the container
+            # rather than letting every key fall through to a default below.
+            config=$(bashio::addon.config) \
+                || bashio::exit.nok 'Could not read the add-on options from the Supervisor.'
 
-        SENDSPIN_NAME=$(sendspin::option "${config}" 'name')
-        # Not settable from the add-on any more: absent from the Supervisor's
-        # config it falls through to the default below. The read stays so the
-        # stand-in Supervisor in scripts/smoke_test.sh can still deliver one.
-        SENDSPIN_OUTPUT=$(sendspin::option "${config}" 'output')
-        SENDSPIN_LOG_LEVEL=$(sendspin::option "${config}" 'log_level')
-        SENDSPIN_SERVER=$(sendspin::option "${config}" 'server')
-        SENDSPIN_BUFFER_MS=$(sendspin::option "${config}" 'buffer_ms')
-        # A JSON false reads as empty here, which is the same as unset.
-        SENDSPIN_ALLOW_UNPAIRED=$(sendspin::option "${config}" 'allow_unpaired')
-        SENDSPIN_HOOK_START=$(sendspin::option "${config}" 'hook_start')
-        SENDSPIN_HOOK_STOP=$(sendspin::option "${config}" 'hook_stop')
-        # Not through sendspin::option: jq's `//` takes false for missing too,
-        # which would turn an explicit off back into the default of on.
-        SENDSPIN_LOCAL_PAIRING=$(jq -r 'if .local_pairing == null then true else .local_pairing end' \
-            <<< "${config}")
-        SENDSPIN_LOCAL_PAIRING_PORT=$(sendspin::option "${config}" 'local_pairing_port')
+            if [ "${refresh}" = true ]; then
+                mkdir -p "${SENDSPIN_RUN_DIR}"
+                install -m 600 /dev/null "${SENDSPIN_OPTIONS_CACHE}"
+                printf '%s\n' "${config}" > "${SENDSPIN_OPTIONS_CACHE}"
+            fi
+        else
+            config=$(< "${SENDSPIN_OPTIONS_CACHE}")
+        fi
+
+        # Extract all keys in a single jq pass using NUL delimiters so values
+        # carrying newlines, spaces, or empty strings survive intact for the
+        # validation loop below. `// ""` maps JSON null and false to empty
+        # (matching unset, while preserving the literal string "null"); for
+        # `local_pairing`, an explicit false must stay false rather than
+        # falling back to the default of true.
+        #
+        # `output` is not settable from the add-on any more: absent from the
+        # Supervisor's config it falls through to the default below. The read
+        # stays so the stand-in Supervisor in scripts/smoke_test.sh can still
+        # deliver one.
+        {
+            IFS= read -r -d '' SENDSPIN_NAME
+            IFS= read -r -d '' SENDSPIN_OUTPUT
+            IFS= read -r -d '' SENDSPIN_LOG_LEVEL
+            IFS= read -r -d '' SENDSPIN_SERVER
+            IFS= read -r -d '' SENDSPIN_BUFFER_MS
+            IFS= read -r -d '' SENDSPIN_ALLOW_UNPAIRED
+            IFS= read -r -d '' SENDSPIN_HOOK_START
+            IFS= read -r -d '' SENDSPIN_HOOK_STOP
+            IFS= read -r -d '' SENDSPIN_LOCAL_PAIRING
+            IFS= read -r -d '' SENDSPIN_LOCAL_PAIRING_PORT
+            IFS= read -r -d '' input
+            IFS= read -r -d '' input_source
+            IFS= read -r -d '' SENDSPIN_INPUT_CARD_PROFILE
+        } < <(jq -j '
+            [
+                (.name // ""),
+                (.output // ""),
+                (.log_level // ""),
+                (.server // ""),
+                (.buffer_ms // ""),
+                (.allow_unpaired // ""),
+                (.hook_start // ""),
+                (.hook_stop // ""),
+                (if .local_pairing == null then true else .local_pairing end),
+                (.local_pairing_port // ""),
+                (.input // ""),
+                (.input_source // ""),
+                (.input_card_profile // "")
+            ] | map((tostring | gsub("\u0000"; "")) + "\u0000") | add
+        ' <<< "${config}")
+
         # Not an add-on option: only the smoke suite sets it, because its
         # containers have no hassio bridge to bind to.
         : "${SENDSPIN_LOCAL_PAIRING_ADDRESS:=${HASSIO_ADDRESS}}"
@@ -72,13 +121,12 @@ sendspin::read_options() {
         # source, so libpulse captures from the client.conf default-source the
         # Audio panel sets; a named one can be a source or a sink, whose monitor
         # is then what is captured. The run script checks either one first.
-        case $(sendspin::option "${config}" 'input') in
+        case ${input} in
             audio_panel) SENDSPIN_INPUT=pulse ;;
-            named_source) SENDSPIN_INPUT="pulse:$(sendspin::option "${config}" 'input_source')" ;;
+            named_source) SENDSPIN_INPUT="pulse:${input_source}" ;;
             test_tone) SENDSPIN_INPUT=tone ;;
             *) SENDSPIN_INPUT='' ;;
         esac
-        SENDSPIN_INPUT_CARD_PROFILE=$(sendspin::option "${config}" 'input_card_profile')
 
         # Home Assistant's audio is always a PulseAudio server, so the add-on
         # talks to it natively. `default` reaches the same server through ALSA's
@@ -321,13 +369,22 @@ sendspin::clear_stale_bus_socket() {
     sendspin::log "Cleared the D-Bus socket left at ${SYSTEM_BUS_SOCKET} by this container's previous run: no host bus is mounted there."
 }
 
+# Whether SYSTEM_BUS_DIR itself is a mount point (e.g. host /var/run/dbus
+# bind-mounted in). Read from mountinfo via sendspin::mount_point_of rather
+# than `mountpoint -q`, which stats the directory and can fail under SELinux.
+sendspin::bus_dir_is_mounted() {
+    local target
+    target=$(readlink -m "${SYSTEM_BUS_DIR}")
+    [ "$(sendspin::mount_point_of "${SYSTEM_BUS_DIR}")" = "${target}" ]
+}
+
 # Whether this container runs its own dbus and avahi-daemon, recorded once by
 # the sendspin-init oneshot before any of them start. The answer comes from
 # configuration alone: a runtime reachability probe is not used because both of
 # its wrong answers are silent, giving either two responders competing on port
 # 5353 or a player that runs but is never discovered.
 sendspin::decide_daemons() {
-    sendspin::read_options
+    sendspin::read_options --refresh
 
     mkdir -p "${SENDSPIN_RUN_DIR}"
 
@@ -339,6 +396,9 @@ sendspin::decide_daemons() {
     elif [ -n "${SENDSPIN_SERVER}" ] && ! sendspin::server_is_mdns "${SENDSPIN_SERVER}"; then
         printf 'no\n' > "${SENDSPIN_DAEMON_DECISION}"
         sendspin::log 'A fixed server is configured, which suppresses the mDNS advertisement: the bundled dbus and avahi-daemon stay down.'
+    elif sendspin::bus_dir_is_mounted; then
+        sendspin::log "${SYSTEM_BUS_DIR} is bind-mounted but has no socket at ${SYSTEM_BUS_SOCKET}: refusing to start a bundled dbus over the host's or run without mDNS."
+        exit 1
     elif [ -n "${SENDSPIN_SERVER}" ]; then
         printf 'yes\n' > "${SENDSPIN_DAEMON_DECISION}"
         sendspin::log 'Starting the bundled dbus and avahi-daemon: the mdns: server value needs mDNS to resolve the server.'
@@ -374,13 +434,6 @@ sendspin::wait_for_socket() {
     done
 
     return 0
-}
-
-# An unset option reads as an empty string. bashio::config is not used for the
-# read because it cannot tell the JSON null of an unset option from the string
-# "null", which is a valid value for output.
-sendspin::option() {
-    jq -r --arg key "$2" '.[$key] // empty' <<< "$1"
 }
 
 # `pulse` and `pipewire` are reserved backend names in upstream's -o grammar, and

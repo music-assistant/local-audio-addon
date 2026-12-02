@@ -1,13 +1,13 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
-source /usr/lib/sendspin-cli/common.sh
+. /usr/lib/sendspin-cli/paths.sh
 
 # The control socket answers whether or not a server is connected, so a refused
 # query means the player itself is gone.
 sendspin-cli status --control-socket "${SENDSPIN_CONTROL_SOCKET}" > /dev/null
 
-decision=$(sendspin::daemon_decision)
+read -r decision < "${SENDSPIN_DAEMON_DECISION}"
 
 # A player that cannot advertise is undiscoverable, which should be visible
 # rather than look like an idle instance.
