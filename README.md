@@ -33,7 +33,7 @@ I mdns: advertising _sendspin._tcp. as "Living Room" on port 8928 (path /sendspi
 the player is waiting to be picked up in Music Assistant's Sendspin provider,
 which then has to pair with it before it can play — see [Pairing](#pairing).
 
-This image's own configuration is seventeen environment variables, all optional:
+This image's own configuration is eighteen environment variables, all optional:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -42,6 +42,7 @@ This image's own configuration is seventeen environment variables, all optional:
 | `SENDSPIN_LOG_LEVEL` | `info` | `none`, `error`, `warn`, `info`, `debug`, `verbose` |
 | `SENDSPIN_SERVER` | unset | Dial out to one server instead of being discovered |
 | `SENDSPIN_BUFFER_MS` | unset (the player uses 100) | How much audio the output keeps buffered, `10`–`2000` |
+| `SENDSPIN_PORT` | unset (the player uses `8928`) | The port the player listens on, `1024`–`65535` |
 | `SENDSPIN_HOOK_START` | unset | A command run when a stream starts |
 | `SENDSPIN_HOOK_STOP` | unset | A command run when a stream stops |
 | `SENDSPIN_ALLOW_UNPAIRED` | `false` | `true` lets any server play without pairing |
@@ -143,8 +144,10 @@ the player anyway, with one line in the log saying the value is ignored.
 To run two of these on one machine, give each container its own `/data` volume,
 which is what gives each its own keypair. Two players sharing one volume share
 one identity, and every server-side setting lands on whichever connected last.
-Both also need `network_mode: host` and port 8928, so in practice the second one
-belongs on another machine.
+Both also need `network_mode: host`, so the second one needs its own
+`SENDSPIN_PORT` (the default is 8928). The bundled `avahi-daemon` of a second
+container would be another responder on port 5353, so give the second player the
+Avahi of the host instead, see [Discovery, Avahi and D-Bus](#discovery-avahi-and-d-bus).
 
 The two sound-server backends also read the environment their own client
 libraries define — `PULSE_SERVER`, `PULSE_COOKIE` and `PIPEWIRE_REMOTE` — which
@@ -358,7 +361,7 @@ passing the matching digest, which is what CI does per architecture. A plain
 
 `local_audio/` is the app manifest, wrapping this same image, so the runtime
 behaviour described above is shared. It reads its `name`, `log_level`, `input`,
-`input_source`, `input_card_profile`, `server`, `buffer_ms`, `allow_unpaired`,
+`input_source`, `input_card_profile`, `server`, `buffer_ms`, `port`, `allow_unpaired`,
 `local_pairing`, `local_pairing_port`, `hook_start` and `hook_stop` from the app
 options instead of the environment.
 
