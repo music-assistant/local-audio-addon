@@ -268,8 +268,14 @@ missing is there again.
 
 The player's control socket, `control.sock`, is placed in the config folder of
 this app so another program — for example a voice assistant that lowers playback
-volume while it speaks — can reach it. Only the socket lives in that folder;
-the rendered player configuration stays private inside the container.
+volume while it speaks — can reach it. The socket and its lock file,
+`control.sock.lock`, are all that live in that folder; the rendered player
+configuration stays private inside the container.
+
+The socket is the whole of the player's control channel, not only its volume: a
+program that can reach it can also read the pairing token and confirm a pairing.
+Any app you install that is given access to the config folders of other apps is
+such a program.
 
 ## Known rough edges
 

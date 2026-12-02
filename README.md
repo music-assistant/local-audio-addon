@@ -516,10 +516,17 @@ container, is reachable from outside it. The manifest maps this app's config
 folder over `/run/sendspin-cli/socket` (`map`, type `app_config`, writable), so
 `control.sock` sits in this app's folder on the host and another app that maps
 `all_app_configs` can reach it — for example, a voice assistant that lowers the
-volume while it talks. Only the socket directory is shared: the rendered
+volume while it talks. Only the socket directory is shared, which holds
+`control.sock` and the player's `control.sock.lock`: the rendered
 `sendspin-cli.conf` (mode `0600`), which can carry the credentials of a
 `server`, stays in `/run/sendspin-cli` inside the container, and the pairing
 token is never written to a file.
+
+What is shared is the whole control channel. The socket answers `pair-token` and
+`pair` as well as the volume commands, so every app that maps `all_app_configs`
+can read the pairing token and confirm a pairing, where the token endpoint
+itself is bound to the Supervisor's bridge alone. Read-only is no barrier, since
+connecting to a socket is not a write to the folder.
 
 ## Cutting a release
 

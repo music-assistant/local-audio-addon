@@ -11,7 +11,8 @@
 - The Home Assistant app maps its `app_config` folder over
   `/run/sendspin-cli/socket`, allowing companion apps (such as voice
   assistants) to reach `control.sock` without exposing the rendered player
-  configuration.
+  configuration. The socket is the player's whole control channel, so an app
+  that can reach it can also read the pairing token and pair the player.
 
 ## 0.3.0
 

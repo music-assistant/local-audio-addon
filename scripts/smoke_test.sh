@@ -668,7 +668,7 @@ start_player() {
     local buffer_ms='' audio_format='' legacy_id='' allow_unpaired='' input='' input_source=''
     local input_card_profile='' pulse=''
     local hook_start='' hook_stop=''
-    local local_pairing='' local_pairing_port='' local_pairing_address=''
+    local local_pairing='' local_pairing_port='' local_pairing_address='' socket_dir=''
     local keep_output_alive='' release_device='' alsa_mixer='' alsa_mixer_curve=''
     local host_bus=''
     local pair key value
@@ -695,6 +695,7 @@ start_player() {
             local_pairing) local_pairing=$value ;;
             local_pairing_port) local_pairing_port=$value ;;
             local_pairing_address) local_pairing_address=$value ;;
+            socket_dir) socket_dir=$value ;;
             keep_output_alive) keep_output_alive=$value ;;
             release_device) release_device=$value ;;
             alsa_mixer) alsa_mixer=$value ;;
@@ -768,6 +769,11 @@ start_player() {
     # hassio bridge, which no container here has.
     if [ -n "$local_pairing_address" ]; then
         args+=(--env "SENDSPIN_LOCAL_PAIRING_ADDRESS=$local_pairing_address")
+    fi
+
+    # The same: the image reads it from the environment, whichever mode the options came in.
+    if [ -n "$socket_dir" ]; then
+        args+=(--env "SENDSPIN_SOCKET_DIR=$socket_dir")
     fi
 
     # `audio_format` is served here too, though it is not an add-on option: a check can then
@@ -1453,6 +1459,55 @@ check_buffer_ms() {
         refute_log "$container" 'listening on port 8928' \
             'no player was started on a buffer the player would have refused anyway'
     done
+}
+
+# The control socket has a directory to itself, because that directory is what the add-on shares
+# with other apps and what a Compose user may put on a volume: anything else in it is shared too.
+# The rendered config can carry a server's credentials, so it is the one whose absence is named.
+# A directory moved by SENDSPIN_SOCKET_DIR has to be found by the health check as well as by the
+# player, and a relative one is refused because the two would resolve it differently.
+check_control_socket_dir() {
+    local container listing
+
+    step 'the control socket directory'
+    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL"
+    container=$PLAYER
+    client_id_of "$container" >/dev/null
+    listing=$(docker exec "$container" ls -A /run/sendspin-cli/socket | sort | tr '\n' ' ')
+    if [ "$listing" != 'control.sock control.sock.lock ' ]; then
+        fail "the socket directory holds '${listing}' rather than the socket and its lock alone"
+    fi
+    pass 'the socket directory holds the socket and its lock, and nothing else'
+    docker exec "$container" test -f /run/sendspin-cli/sendspin-cli.conf ||
+        fail 'the rendered config is not beside the socket directory, where it is kept private'
+    pass 'the rendered config stays outside it'
+
+    step 'a control socket directory of its own'
+    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" 'socket_dir=/run/elsewhere'
+    container=$PLAYER
+    wait_for_healthcheck "$container" "$BOOT_TIMEOUT_S" || {
+        show_logs "$container"
+        fail 'the health check never found the socket in the directory it was moved to'
+    }
+    pass 'the health check finds the socket where SENDSPIN_SOCKET_DIR put it'
+    docker exec "$container" test -S /run/elsewhere/control.sock ||
+        fail 'no control socket in /run/elsewhere'
+    if docker exec "$container" test -e /run/sendspin-cli/socket/control.sock; then
+        fail 'a control socket was left in the default directory as well'
+    fi
+    pass 'the socket is in that directory, and not in the default one'
+
+    step 'a relative control socket directory'
+    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" 'socket_dir=relative/dir'
+    container=$PLAYER
+    wait_for_exit "$container" "$EXIT_TIMEOUT_S" || {
+        show_logs "$container"
+        fail 'a relative socket directory left the container running'
+    }
+    assert_exit_code "$container" 1 'the container exits 1 on a relative socket directory'
+    assert_log "$container" 'SENDSPIN_SOCKET_DIR is "relative/dir", which is not an absolute path.' \
+        'the log names the value it refused, and why'
+    refute_log "$container" 'listening on port 8928' 'no player was started on it'
 }
 
 # The value Compose has and the add-on deliberately does not. Add-on mode is served it by the
@@ -2217,6 +2272,7 @@ main() {
     check_output_names_that_changed_meaning
     check_output_names_that_did_not
     check_buffer_ms
+    check_control_socket_dir
     check_compose_only_options
     check_allow_unpaired
     check_input
