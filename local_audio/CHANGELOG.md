@@ -1,12 +1,12 @@
 # Changelog
 
-## 0.3.2
+## 0.3.3
 
 - Under Compose, `SENDSPIN_USER_ID` and `SENDSPIN_USER_GROUP` run the player as
   a regular user, which then owns the control socket. Unset, it runs as root as
   before. The Home Assistant app is unchanged.
 
-## 0.3.1
+## 0.3.2
 
 - The player's control socket now lives in its own directory,
   `/run/sendspin-cli/socket/control.sock` (configurable via
