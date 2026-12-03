@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.4
+
+Documentation only; the player is unchanged.
+
+- The README now says which Music Assistant this app needs: 2.10.7 or later to
+  connect at all, and 2.11 or later (2.11.0b10 while it is in beta) for the
+  player to pair by itself. On 2.10.x a player left on its defaults connects
+  but stays unpaired, with no volume control and no sound (#59, #62).
+- A new section, **The player shows up but has no volume control and will not
+  play**, names the log lines that identify this and the ways out: pair with
+  the 6-digit code, update Music Assistant, or turn on **Let unpaired servers
+  play**.
+- Pairing by hand is described the way Music Assistant offers it for this
+  player, which is the 6-digit code rather than the token.
+
 ## 0.3.3
 
 - Under Compose, `SENDSPIN_USER_ID` and `SENDSPIN_USER_GROUP` run the player as
@@ -37,21 +52,22 @@ Built on `sendspin-cli` v1.0.1, and through it `sendspin-cpp` v0.10.0.
 **Breaking:** the player now speaks Sendspin 1.0.0-rc1, and every connection to
 it is encrypted.
 
-- **It needs a newer Music Assistant.** The server has to run aiosendspin 10 or
-  later; an older one cannot connect to this player at all.
+- **It needs a newer Music Assistant.** 2.10.7 or later; an older one cannot
+  connect to this player at all. Pairing by itself, below, needs 2.11 or later.
 - **It shows up as a new player.** Its identity is now a key it generates on
   first start and keeps in this app's data, so Music Assistant sees a player it
   has never met. Volume, grouping and anything else stored for the old one do
   not carry over: add the new one to its groups again.
-- **A server has to pair with it before it can play.** Paste the pairing
-  token from this app's log at startup into Music Assistant, or use the 6-digit
-  code the log shows while Music Assistant asks for one. The README covers both.
+- **A server has to pair with it before it can play.** Start the player's
+  setup in Music Assistant and type in the 6-digit code this app's log shows
+  while Music Assistant asks for one. The README covers it.
 - A new setting, **Let unpaired servers play**, turns pairing off for this
   player. It is off by default, and best left that way.
 - The pairing token is a password for this player. It is in the log only until
   a server pairs, and this app never writes it to a file.
-- **A Music Assistant on the same Home Assistant system pairs by itself.** The
-  new setting **Pair with Music Assistant on this machine**, on by default,
+- **A Music Assistant 2.11 or later on the same Home Assistant system pairs by
+  itself.** The new setting **Pair with Music Assistant on this machine**, on by
+  default,
   offers the pairing token on Home Assistant's internal network only, where
   Music Assistant fetches it, and only until a server has paired; nothing else
   on your network can reach it. While
