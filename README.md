@@ -35,7 +35,7 @@ I mdns: advertising _sendspin._tcp. as "Living Room" on port 8928 (path /sendspi
 the player is waiting to be picked up in Music Assistant's Sendspin provider,
 which then has to pair with it before it can play — see [Pairing](#pairing).
 
-This image's own configuration is twenty environment variables, all optional:
+This image's own configuration is twenty-one environment variables, all optional:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -45,6 +45,7 @@ This image's own configuration is twenty environment variables, all optional:
 | `SENDSPIN_SERVER` | unset | Dial out to one server instead of being discovered |
 | `SENDSPIN_BUFFER_MS` | unset (the player uses 100) | How much audio the output keeps buffered, `10`–`2000` |
 | `SENDSPIN_SOCKET_DIR` | `/run/sendspin-cli/socket` | Directory in the container where the player creates `control.sock`, Compose only |
+| `SENDSPIN_PORT` | unset (the player uses `8928`) | The port the player listens on, `1024`–`65535` |
 | `SENDSPIN_USER_ID` | unset (root) | Run the player as this user, `1`–`65534`, Compose only |
 | `SENDSPIN_USER_GROUP` | `SENDSPIN_USER_ID` | Its group, Compose only |
 | `SENDSPIN_HOOK_START` | unset | A command run when a stream starts |
@@ -148,8 +149,12 @@ the player anyway, with one line in the log saying the value is ignored.
 To run two of these on one machine, give each container its own `/data` volume,
 which is what gives each its own keypair. Two players sharing one volume share
 one identity, and every server-side setting lands on whichever connected last.
-Both also need `network_mode: host` and port 8928, so in practice the second one
-belongs on another machine.
+Both also need `network_mode: host`, so the second one needs its own
+`SENDSPIN_PORT` (the default is 8928). Each container's bundled `avahi-daemon`
+would be another responder on port 5353, so on a host that runs Avahi mount its
+bus into both, and on one that does not, point the second player at its server
+with `SENDSPIN_SERVER` instead of having it discovered, see
+[Discovery, Avahi and D-Bus](#discovery-avahi-and-d-bus).
 
 The two sound-server backends also read the environment their own client
 libraries define — `PULSE_SERVER`, `PULSE_COOKIE` and `PIPEWIRE_REMOTE` — which
@@ -302,9 +307,9 @@ to.
 Only Compose deployments are affected, and only those setting `SENDSPIN_OUTPUT`
 to exactly `pulse` or `pipewire`. Those two names used to fall through to ALSA's
 plugin PCMs of the same name; they now select the native backends, which reach
-the same server by a different route. The player says so in its log at every
-start. Nothing needs changing to keep working, and `alsa:pulse` and
-`alsa:pipewire` are the way back to the old behaviour if you want it.
+the same server directly without an ALSA plugin layer (this image no longer
+bundles `libasound2-plugins`). The player says so in its log at every start, and
+nothing needs changing to keep working.
 
 The Home Assistant app is unaffected: it offers no output option, and the
 `pulse` it plays to is its own choice rather than a name a user wrote, so it
@@ -364,7 +369,7 @@ passing the matching digest, which is what CI does per architecture. A plain
 
 `local_audio/` is the app manifest, wrapping this same image, so the runtime
 behaviour described above is shared. It reads its `name`, `log_level`, `input`,
-`input_source`, `input_card_profile`, `server`, `buffer_ms`, `allow_unpaired`,
+`input_source`, `input_card_profile`, `server`, `buffer_ms`, `port`, `allow_unpaired`,
 `local_pairing`, `local_pairing_port`, `hook_start` and `hook_stop` from the app
 options instead of the environment.
 
@@ -531,6 +536,11 @@ What is shared is the whole control channel. The socket answers `pair-token` and
 can read the pairing token and confirm a pairing, where the token endpoint
 itself is bound to the Supervisor's bridge alone. Read-only is no barrier, since
 connecting to a socket is not a write to the folder.
+
+The player creates the socket as root with mode `0600`, so only a program running
+as root can open it: one running as any other user is refused, whatever it maps.
+Under Compose the same holds for a container that shares the socket directory
+through a volume.
 
 ### Running the player as a regular user
 

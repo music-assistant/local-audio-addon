@@ -79,7 +79,7 @@ RUN cmake -B build \
 
 RUN cmake --build build -j"$(nproc)"
 
-RUN DESTDIR=/stage cmake --install build --component sendspin-cli
+RUN DESTDIR=/stage cmake --install build --component sendspin-cli --strip
 
 # SENDSPIN_GIT_TAG is the Sendspin/sendspin-cpp tag upstream's CMake pulls in via
 # FetchContent, so it is the transitive pin this image inherits.
@@ -99,15 +99,16 @@ LABEL \
     org.opencontainers.image.version="${SENDSPIN_CLI_REF}" \
     org.opencontainers.image.licenses="Apache-2.0"
 
-# libasound2-plugins carries the ALSA-to-Pulse bridge, which `alsa:pulse` and any
-# `default` an asound.conf routes to PulseAudio play through; the app plays to
-# the native `pulse` backend instead. libstdc++6 is already present in any image
-# with apt, but the player links it, so it is named rather than inherited.
+# libasound2-plugins is deliberately absent: the app plays to Home Assistant's
+# PulseAudio through the native `pulse` backend rather than ALSA's pulse plugin
+# (avoiding the plugin's sync-timing and poll-pipe issues), and on Debian Trixie
+# libasound2-plugins pulls in libavcodec61 plus video/graphics codecs (~50-70 MB)
+# for its a52 plugin. libstdc++6 is already present in any image with apt, but
+# the player links it, so it is named rather than inherited.
 #
-# pulseaudio-utils is `pactl`, which sendspin-init uses to read the selected
-# sink's level and warn if it is silent. Two packages for that check --
-# libasound2-plugins already brings libpulse0 -- and no Supervisor permission,
-# where the /audio API route would have needed one.
+# pulseaudio-utils brings both `pactl` (which sendspin-init uses to read the
+# selected sink's level and warn if it is silent, without needing a Supervisor
+# permission for /audio) and libpulse0 for the native `pulse` backend.
 #
 # What the two native backends buy over reaching the same servers through ALSA's
 # `pulse` and `pipewire` plugin PCMs, which is the route that was already here:
@@ -120,7 +121,7 @@ LABEL \
 # exactly the thing that cannot afford a sync figure about the wrong buffer.
 #
 # The native PulseAudio backend costs nothing at runtime -- libpulse0 is already
-# here, brought in above. libpipewire-0.3-0t64 is the whole price of the PipeWire
+# here, brought in by pulseaudio-utils above. libpipewire-0.3-0t64 is the whole price of the PipeWire
 # one, and it is not small: it hard-depends on libspa-0.2-modules of the same
 # version, whose own dependencies bring an LV2 host and a resampler with it.
 # Twelve packages in all -- libpipewire-0.3-0t64 and libspa-0.2-modules
@@ -144,7 +145,6 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         avahi-daemon \
         dbus \
-        libasound2-plugins \
         libasound2t64 \
         libavahi-compat-libdnssd1 \
         libpipewire-0.3-0t64 \
