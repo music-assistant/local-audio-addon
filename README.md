@@ -533,6 +533,11 @@ can read the pairing token and confirm a pairing, where the token endpoint
 itself is bound to the Supervisor's bridge alone. Read-only is no barrier, since
 connecting to a socket is not a write to the folder.
 
+The player creates the socket as root with mode `0600`, so only a program running
+as root can open it: one running as any other user is refused, whatever it maps.
+Under Compose the same holds for a container that shares the socket directory
+through a volume.
+
 ## Cutting a release
 
 The version is bumped by the pull request that makes the change, not at release
