@@ -164,14 +164,15 @@ the sections below cover.
 
 From 0.4 of the player, every connection is Noise-encrypted and a server has to
 **pair** with the player once before it may play. The server has to speak
-Sendspin 1.0.0-rc1: in Music Assistant, a Sendspin provider built on aiosendspin
-10 or later. A server that has not paired can connect, but stays idle, and
+Sendspin 1.0.0-rc1: in Music Assistant, 2.10.7 or later, the first built on
+aiosendspin 10. A server that has not paired can connect, but stays idle, and
 `sendspin-cli status` shows `trust: unpaired` for it.
 
-There are three ways in:
+There are four ways in:
 
-- **The pairing token.** Print it and paste it into Music Assistant where it
-  asks to pair a player with a token:
+- **The pairing token.** Music Assistant asks for the 6-digit code below rather
+  than a token from a player that offers a code, as this one does, so the token
+  is for pairing from a script or another system. Print it with:
 
   ```sh
   docker compose exec local-audio sendspin-cli pair-token \
@@ -184,8 +185,9 @@ There are three ways in:
 
   While nothing is paired the player also logs it once at startup, on a line
   that starts `No server is paired yet. Pairing token`.
-- **A 6-digit code.** Ask Music Assistant to pair with a code; the player makes
-  one up for that attempt and logs it as `*** Pairing code: 123456 ***`, and
+- **A 6-digit code.** In Music Assistant's settings the player is marked as
+  needing setup: start its setup and choose to pair. The player makes a code
+  up for that attempt and logs it as `*** Pairing code: 123456 ***`, and
   `sendspin-cli status` shows it as `pairing code:`. Type it into Music
   Assistant.
 - **`SENDSPIN_ALLOW_UNPAIRED=true`** skips pairing entirely, and lets any server
@@ -194,9 +196,12 @@ There are three ways in:
 - **Local pairing.** `SENDSPIN_LOCAL_PAIRING=true` serves the token over HTTP
   on `SENDSPIN_LOCAL_PAIRING_ADDRESS` and `SENDSPIN_LOCAL_PAIRING_PORT`, and
   advertises the port to every server that connects, so a Music Assistant that
-  can reach that address fetches the token and pairs by itself. It answers only
-  peers on that address's own subnet or on this host, and stops serving, and
-  advertising, once a server has paired. It renders as
+  can reach that address fetches the token and pairs by itself. That needs
+  Music Assistant 2.11 or later — 2.11.0b10 or later while it is in beta — and
+  only when Music Assistant runs as a Home Assistant app: it looks for the
+  endpoint on `172.30.32.1` and nowhere else. A 2.10.x never fetches it. It
+  answers only peers on that address's own subnet or on this host, and stops
+  serving, and advertising, once a server has paired. It renders as
   `pairing-token-endpoint = <address>:<port>`. Anything that can reach the
   address can pair with this player, so it must be one only Music Assistant's
   host can reach; there is no default here for that reason, and `true` with no

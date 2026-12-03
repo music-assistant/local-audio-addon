@@ -10,10 +10,14 @@ synchronization protocol built into Music Assistant.
 
 ## What you need
 
-- A Music Assistant whose Sendspin support speaks Sendspin 1.0.0-rc1 — built on
-  aiosendspin 10 or later. An older one cannot connect to this player at all.
+- Music Assistant 2.10.7 or later, the first whose Sendspin support speaks
+  Sendspin 1.0.0-rc1. An older one cannot connect to this player at all.
   Sendspin is built into Music Assistant and cannot be turned off, so there is
   nothing to enable.
+- For the player to pair by itself, Music Assistant 2.11 or later. While 2.11
+  is in beta that means 2.11.0b10 or later. On 2.10.x the player has to be
+  paired by hand — see
+  [Pairing with Music Assistant](#pairing-with-music-assistant).
 - Music Assistant and this player on the same local network. Discovery and audio
   both stay on the LAN; there is no reverse proxy, HTTPS or VPN story.
 - Something to play through, wired to this machine.
@@ -26,8 +30,9 @@ synchronization protocol built into Music Assistant.
 3. In Music Assistant the player appears by itself, named after this machine —
    usually **homeassistant**. Set **Player name** to something better.
 
-4. If Music Assistant runs on this same Home Assistant system, it pairs with
-   the player by itself. Otherwise pair it by hand — see below.
+4. If Music Assistant 2.11 or later runs on this same Home Assistant system,
+   it pairs with the player by itself. Otherwise, and on Music Assistant
+   2.10.x, pair it by hand — see below.
 
 Nothing else needs configuring. Music Assistant finds the player over mDNS and
 connects to it.
@@ -39,25 +44,31 @@ it once before it may play. A server that has not paired can connect but stays
 idle. Pairing is remembered in this app's data, so it survives restarts and
 updates; uninstalling the app forgets it.
 
-When Music Assistant runs as an app on this same Home Assistant system, there
-is nothing to do: **Pair with Music Assistant on this machine** is on by
-default, and Music Assistant pairs with the player as soon as it connects. The
+When Music Assistant 2.11 or later runs as an app on this same Home Assistant
+system, there is nothing to do: **Pair with Music Assistant on this machine**
+is on by default, and Music Assistant pairs with the player as soon as it
+connects. Music Assistant 2.10.x does not fetch the token, in any release up to
+2.10.15, so there the player stays unpaired until it is paired by hand. The
 player offers its pairing token only on Home Assistant's internal network, at
 `172.30.32.1`, which the apps on this machine can reach and nothing else on
 your network can, and only until a server has paired. The port is 8929; set
 **Local pairing port** if the log says it is already in use. While this is on,
 the token is not shown in the log.
 
-For a Music Assistant on another machine, there are two ways to pair:
+For a Music Assistant on another machine, or one on 2.10.x, there are two ways
+to pair by hand:
 
-- **The pairing token.** Turn **Pair with Music Assistant on this machine**
-  off and restart the app. While nothing is paired, the log then shows the
-  token once at startup, on a line that starts `No server is paired yet.
-  Pairing token`. Copy the `SP:0…` string and paste it into Music Assistant
-  where it asks to pair a player with a token.
-- **A 6-digit code.** Ask Music Assistant to pair with a code. The player makes
-  one up for that attempt and logs it as `*** Pairing code: 123456 ***`; type it
-  into Music Assistant.
+- **A 6-digit code.** This is the one Music Assistant asks for. In Music
+  Assistant's settings the player is marked as needing setup: start its setup
+  and choose to pair. The player makes a code up for that attempt and logs it
+  as `*** Pairing code: 123456 ***`; type it into Music Assistant. It works
+  with **Pair with Music Assistant on this machine** on or off.
+- **The pairing token.** Music Assistant only asks for a token from a player
+  that offers no code, which this one always does, so the token is for pairing
+  from a script or another system. Turn **Pair with Music Assistant on this
+  machine** off and restart the app. While nothing is paired, the log then
+  shows the token once at startup, on a line that starts `No server is paired
+  yet. Pairing token`.
 
 **Treat the token like a password.** Anyone who has it can pair a server with
 this player, and it does not change. It stops being logged once a server is
@@ -76,6 +87,11 @@ The player's identity is now a key it generates on first start, so Music
 Assistant sees a new player after the upgrade. Volume, grouping and anything
 else stored for the old one do not carry over: pair the new one, add it to its
 groups again, and remove the old one.
+
+If the new player shows up without a volume control and will not play, Music
+Assistant has not paired with it, which is what happens on Music Assistant
+2.10.x: see [The player shows up but has no volume control and will not
+play](#the-player-shows-up-but-has-no-volume-control-and-will-not-play).
 
 ## Choosing where the sound comes out
 
@@ -221,6 +237,30 @@ in Music Assistant and raise its delay, in milliseconds, to however much latency
 that hardware adds after the audio leaves this box. The player then hands the
 audio over that much earlier, so it lands in sync with the group rather than
 late. It is remembered here, so it survives a restart.
+
+### The player shows up but has no volume control and will not play
+
+The player is in Music Assistant, but it has no volume control or shows 0%,
+nothing plays, and its `media_player` in Home Assistant may be unavailable. Music
+Assistant has connected without pairing, and an unpaired server may not play.
+This app's log says so each time Music Assistant connects:
+
+```text
+I cli: Connected server is not paired
+W sendspin.time_burst: Time message 1/8 got no reply
+```
+
+This is what a Music Assistant 2.10.x on this machine does with the default
+settings, because pairing by itself needs Music Assistant 2.11. Any one of
+these gets it playing:
+
+- Pair it by hand with the 6-digit code, as in
+  [Pairing with Music Assistant](#pairing-with-music-assistant).
+- Update Music Assistant to 2.11 — while it is in beta, 2.11.0b10 or later.
+  It then pairs by itself the next time it connects.
+- Turn **Let unpaired servers play** on and restart the app. Any server on
+  your network may then play here, so turn it off again once Music Assistant
+  can pair.
 
 ### No sound at any volume
 
