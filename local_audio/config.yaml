@@ -1,5 +1,5 @@
 name: Local Audio
-version: "0.3.1"
+version: "0.3.2"
 slug: local_audio
 description: >-
   Turns this Home Assistant system into a synchronized Sendspin player for
@@ -25,6 +25,17 @@ host_network: true
 # gives this app its own Audio selector, which is how a user points it at a USB
 # DAC.
 audio: true
+# The config folder of this app, mapped over /run/sendspin-cli/socket, where the
+# player keeps its control socket (control.sock). The socket is then in this
+# app's folder on the host instead of inside the container alone, so another app
+# that maps `all_app_configs` can reach it. Writable because the player creates
+# the socket in it. Only the socket directory is shared: the rendered
+# `sendspin-cli.conf` (mode 0600), which can carry the credentials of a
+# `server`, stays in /run/sendspin-cli inside the container.
+map:
+  - type: app_config
+    read_only: false
+    path: /run/sendspin-cli/socket
 options:
   # Empty rather than absent, so the configuration screen shows the field
   # instead of folding it away as unused. An empty name is the default,

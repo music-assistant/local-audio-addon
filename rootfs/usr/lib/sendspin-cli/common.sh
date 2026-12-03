@@ -338,6 +338,17 @@ sendspin::read_options() {
         sendspin::log 'SENDSPIN_LOCAL_PAIRING is true but SENDSPIN_LOCAL_PAIRING_ADDRESS is empty: name the one address Music Assistant fetches the pairing token from.'
         exit 1
     fi
+
+    # paths.sh takes this one straight from the environment. A relative value is
+    # resolved by the player against s6's service directory and by the health
+    # check against its own, so the socket would exist and never be found.
+    case ${SENDSPIN_SOCKET_DIR} in
+        /*) ;;
+        *)
+            sendspin::log "SENDSPIN_SOCKET_DIR is \"${SENDSPIN_SOCKET_DIR}\", which is not an absolute path."
+            exit 1
+            ;;
+    esac
 }
 
 # Whether $1 is an IPv4 address of this network namespace. The add-on shares

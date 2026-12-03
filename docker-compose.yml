@@ -61,6 +61,12 @@ services:
       # stops the container with a line naming it -- with the restart policy
       # above, one that keeps retrying -- rather than reaching the player.
       # SENDSPIN_BUFFER_MS: 250
+      # The directory, in the container, the player creates control.sock in.
+      # Another container reaches the socket through a volume both mount, and a
+      # volume on the default directory does that without this; set it only to
+      # put the socket somewhere else. An absolute path, or the container stops
+      # with a line naming it.
+      # SENDSPIN_SOCKET_DIR: /run/sendspin-cli/socket
       # The port the player listens on and the server connects back to, 1024 to
       # 65535. Left unset the player uses 8928. A second player on the same host
       # needs its own port, and its own /data volume.

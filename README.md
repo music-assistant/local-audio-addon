@@ -33,7 +33,7 @@ I mdns: advertising _sendspin._tcp. as "Living Room" on port 8928 (path /sendspi
 the player is waiting to be picked up in Music Assistant's Sendspin provider,
 which then has to pair with it before it can play — see [Pairing](#pairing).
 
-This image's own configuration is eighteen environment variables, all optional:
+This image's own configuration is nineteen environment variables, all optional:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -42,6 +42,7 @@ This image's own configuration is eighteen environment variables, all optional:
 | `SENDSPIN_LOG_LEVEL` | `info` | `none`, `error`, `warn`, `info`, `debug`, `verbose` |
 | `SENDSPIN_SERVER` | unset | Dial out to one server instead of being discovered |
 | `SENDSPIN_BUFFER_MS` | unset (the player uses 100) | How much audio the output keeps buffered, `10`–`2000` |
+| `SENDSPIN_SOCKET_DIR` | `/run/sendspin-cli/socket` | Directory in the container where the player creates `control.sock`, Compose only |
 | `SENDSPIN_PORT` | unset (the player uses `8928`) | The port the player listens on, `1024`–`65535` |
 | `SENDSPIN_HOOK_START` | unset | A command run when a stream starts |
 | `SENDSPIN_HOOK_STOP` | unset | A command run when a stream stops |
@@ -170,11 +171,12 @@ There are three ways in:
 
   ```sh
   docker compose exec local-audio sendspin-cli pair-token \
-      --control-socket /run/sendspin-cli/control.sock
+      --control-socket /run/sendspin-cli/socket/control.sock
   ```
 
   The socket has to be named: the container sets no `$XDG_RUNTIME_DIR` for the
-  player's default to be found under, and `status` and `pair` need it too.
+  player's default to be found under, and `status` and `pair` need it too. The
+  path is `$SENDSPIN_SOCKET_DIR/control.sock`, as above with the default directory.
 
   While nothing is paired the player also logs it once at startup, on a line
   that starts `No server is paired yet. Pairing token`.
@@ -512,6 +514,30 @@ The next stream re-resolves the device name and opens it afresh, which is its
 own recovery — so a log ending on that warning means the output never came back
 inside the minute, not that the player stopped trying for good.
 
+### Control socket
+
+The player's control socket, `/run/sendspin-cli/socket/control.sock` in the
+container, is reachable from outside it. The manifest maps this app's config
+folder over `/run/sendspin-cli/socket` (`map`, type `app_config`, writable), so
+`control.sock` sits in this app's folder on the host and another app that maps
+`all_app_configs` can reach it — for example, a voice assistant that lowers the
+volume while it talks. Only the socket directory is shared, which holds
+`control.sock` and the player's `control.sock.lock`: the rendered
+`sendspin-cli.conf` (mode `0600`), which can carry the credentials of a
+`server`, stays in `/run/sendspin-cli` inside the container, and the pairing
+token is never written to a file.
+
+What is shared is the whole control channel. The socket answers `pair-token` and
+`pair` as well as the volume commands, so every app that maps `all_app_configs`
+can read the pairing token and confirm a pairing, where the token endpoint
+itself is bound to the Supervisor's bridge alone. Read-only is no barrier, since
+connecting to a socket is not a write to the folder.
+
+The player creates the socket as root with mode `0600`, so only a program running
+as root can open it: one running as any other user is refused, whatever it maps.
+Under Compose the same holds for a container that shares the socket directory
+through a volume.
+
 ## Cutting a release
 
 The version is bumped by the pull request that makes the change, not at release
@@ -619,7 +645,7 @@ look like an idle instance. To query it by hand:
 
 ```sh
 docker exec ma-local-audio sendspin-cli status \
-    --control-socket /run/sendspin-cli/control.sock
+    --control-socket /run/sendspin-cli/socket/control.sock
 ```
 
 The Home Assistant Supervisor ignores `HEALTHCHECK`, so this is for the Compose
