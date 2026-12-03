@@ -18,7 +18,10 @@
   `SENDSPIN_SOCKET_DIR` under Compose), separate from the rendered
   `sendspin-cli.conf` in `/run/sendspin-cli`. Any manual `sendspin-cli`
   commands passing `--control-socket` need the new path (#61, thanks
-  @florian-asche).
+  @florian-asche). A Compose setup that shares the socket with another
+  container, or checks health over it, has to move with it: mount the volume on
+  `/run/sendspin-cli/socket` rather than `/run/sendspin-cli`, and name the new
+  path wherever the old one was written.
 - The Home Assistant app maps its `app_config` folder over
   `/run/sendspin-cli/socket`, allowing companion apps (such as voice
   assistants) to reach `control.sock` without exposing the rendered player

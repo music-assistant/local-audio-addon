@@ -283,6 +283,9 @@ program that can reach it can also read the pairing token and confirm a pairing.
 Any app you install that is given access to the config folders of other apps is
 such a program.
 
+The socket can be opened by root only (mode `0600`), which is what apps run as
+unless they say otherwise. A program that runs as another user is refused.
+
 ## Known rough edges
 
 This app is **experimental**. It works, but it has not been through wide testing

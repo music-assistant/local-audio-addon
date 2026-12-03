@@ -1620,6 +1620,33 @@ check_player_user() {
 
     [ "$MODE" = addon ] && return 0
 
+    # An id the image has no account for: the bundled bus turns such a client away unless the
+    # image gives it a passwd entry, and the health check cannot see that it did.
+    assert_log "$container" 'mdns: advertising _sendspin._tcp' \
+        'a user the image has no account for still registers over mDNS'
+
+    # The lock file outlives a clean stop. On a volume it is root's from the first start, and a
+    # player that cannot open it carries on without a control socket.
+    step 'a player user on a socket directory root used first'
+    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" \
+        "data=${RUN_PREFIX}-socket" 'socket_dir=/data/socket'
+    container=$PLAYER
+    wait_for_healthcheck "$container" "$BOOT_TIMEOUT_S" || {
+        show_logs "$container"
+        fail 'the health check failed with the socket directory on a volume'
+    }
+    docker stop --time 10 "$container" >/dev/null || fail 'could not stop the root player'
+    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" \
+        "data=${RUN_PREFIX}-socket" 'socket_dir=/data/socket' 'user_id=1234'
+    container=$PLAYER
+    wait_for_healthcheck "$container" "$BOOT_TIMEOUT_S" || {
+        show_logs "$container"
+        fail 'the player has no control socket in a directory root left a lock in'
+    }
+    owner=$(docker exec "$container" stat -c %u:%g /data/socket/control.sock.lock)
+    [ "$owner" = '1234:1234' ] || fail "the lock root left belongs to $owner, not 1234:1234"
+    pass 'the lock root left is handed over, and the player has its control socket'
+
     for value in 0 abc 65535; do
         step "the player user ${value}"
         start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" "user_id=${value}"
