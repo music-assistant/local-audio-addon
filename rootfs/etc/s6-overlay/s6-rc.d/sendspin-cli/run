@@ -98,7 +98,7 @@ else
     sendspin::log "Dialling out to $(sendspin::redact_server "${SENDSPIN_SERVER}"); this player is not advertised."
 fi
 
-exec sendspin-cli \
+sendspin::exec_player \
     --config "${SENDSPIN_CONF}" \
     --state-dir "${SENDSPIN_STATE_DIR}" \
     --control-socket "${SENDSPIN_CONTROL_SOCKET}"
