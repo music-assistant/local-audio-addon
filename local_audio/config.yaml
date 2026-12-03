@@ -1,5 +1,5 @@
 name: Local Audio
-version: "0.3.0"
+version: "0.3.1"
 slug: local_audio
 description: >-
   Turns this Home Assistant system into a synchronized Sendspin player for
@@ -34,13 +34,15 @@ options:
   # Quoted because a bare `off` is a YAML boolean, which the list below refuses.
   input: "off"
   local_pairing: true
-# `server`, `buffer_ms`, `allow_unpaired`, `local_pairing_port` and the two
+# `server`, `buffer_ms`, `port`, `allow_unpaired`, `local_pairing_port` and the two
 # hooks are optional with no default on purpose, which is what keeps them out of
 # `options:` above and so behind the fold a user has to open deliberately. Setting a `server` switches the
 # player to dialling out, which suppresses its mDNS advertisement. An unset
 # `buffer_ms` has to reach the player as no setting at all rather than as a number written here,
 # so that the default stays upstream's to change; the range is upstream's own, so
-# the configuration screen refuses what the player would refuse.
+# the configuration screen refuses what the player would refuse. An unset `port` is left out the
+# same way, so the player's 8928 stands; its range is the pairing port's rather than upstream's
+# wider 1 to 65535, which keeps the two settings alike and the player off the well-known ports.
 #
 # `hook_start` and `hook_stop` are `str?` because a shell command is what they
 # are: there is no narrower schema that would describe one, and no validation
@@ -60,6 +62,7 @@ schema:
   input_card_profile: match(^[A-Za-z0-9_.-]+:.+$)?
   server: str?
   buffer_ms: int(10,2000)?
+  port: int(1024,65535)?
   allow_unpaired: bool?
   local_pairing: bool
   local_pairing_port: int(1024,65535)?
