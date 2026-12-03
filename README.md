@@ -200,9 +200,8 @@ There are four ways in:
   Music Assistant 2.11 or later — 2.11.0b10 or later while it is in beta — and
   only when Music Assistant runs as a Home Assistant app: it looks for the
   endpoint on `172.30.32.1` and nowhere else. A 2.10.x never fetches it. It
-  answers only
-  peers on that address's own subnet or on this host, and stops serving, and
-  advertising, once a server has paired. It renders as
+  answers only peers on that address's own subnet or on this host, and stops
+  serving, and advertising, once a server has paired. It renders as
   `pairing-token-endpoint = <address>:<port>`. Anything that can reach the
   address can pair with this player, so it must be one only Music Assistant's
   host can reach; there is no default here for that reason, and `true` with no
