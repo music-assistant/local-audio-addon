@@ -414,9 +414,28 @@ sendspin::exec_player() {
     chown -R "${uid}:${gid}" "${SENDSPIN_STATE_DIR}" "${SENDSPIN_USER_HOME}"
     chown "${uid}:${gid}" "${SENDSPIN_SOCKET_DIR}" "${SENDSPIN_CONF}"
 
+    # The lock outlives a clean stop, and a socket an unclean one. On a volume
+    # either may belong to whoever the player ran as last, and a lock it cannot
+    # open costs it the control socket. Only these two: the directory is the
+    # user's to choose, so nothing else in it is touched.
+    local leftover
+    for leftover in "${SENDSPIN_CONTROL_SOCKET}" "${SENDSPIN_CONTROL_SOCKET}.lock"; do
+        if [ -e "${leftover}" ]; then
+            chown "${uid}:${gid}" "${leftover}"
+        fi
+    done
+
+    # The bundled system bus refuses a client whose user it cannot look up, and
+    # the player then never registers over mDNS while everything else works.
+    if ! getent passwd "${uid}" > /dev/null; then
+        printf 'sendspin-%s:x:%s:%s::%s:/usr/sbin/nologin\n' \
+            "${uid}" "${uid}" "${gid}" "${SENDSPIN_USER_HOME}" >> /etc/passwd
+    fi
+
     sendspin::log "Running the player as user ${uid}, group ${gid}."
     export HOME="${SENDSPIN_USER_HOME}"
-    exec setpriv --reuid "${uid}" --regid "${gid}" --groups "$(sendspin::player_groups)" -- sendspin-cli "$@"
+    exec setpriv --reuid "${uid}" --regid "${gid}" --groups "$(sendspin::player_groups)" \
+        --no-new-privs -- sendspin-cli "$@"
 }
 
 # Whether $1 is an IPv4 address of this network namespace. The add-on shares

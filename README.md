@@ -540,7 +540,8 @@ connecting to a socket is not a write to the folder.
 The player creates the socket as root with mode `0600`, so only a program running
 as root can open it: one running as any other user is refused, whatever it maps.
 Under Compose the same holds for a container that shares the socket directory
-through a volume.
+through a volume, unless `SENDSPIN_USER_ID` gives the player, and with it the
+socket, to another user.
 
 ### Running the player as a regular user
 
@@ -554,8 +555,12 @@ can open it. Hooks run as that user too.
 - The player gets the group `audio` and the groups that own the `/dev/snd` nodes.
 - A sound server socket and cookie mounted from the host have to be readable by
   that user.
-- The bundled system bus only knows users listed in the image. With another id
-  than `1000`, mount the host's system bus instead.
+- The user needs no account in the image: it is given a passwd entry at start,
+  which the bundled system bus asks for before it lets the player register over
+  mDNS. With the host's system bus mounted, it is the host that has to know the
+  user.
+- A control socket directory on a volume can change hands: the socket and lock
+  left by an earlier start are handed over with it.
 - Unset again, the player runs as root and keeps the same state.
 
 The Home Assistant app has no such setting.

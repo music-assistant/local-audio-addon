@@ -173,10 +173,6 @@ ENV S6_BEHAVIOUR_IF_STAGE2_FAILS=2
 # /etc/cont-finish.d scripts. This image ships neither directory.
 ENV S6_KILL_GRACETIME=2000
 
-# The passwd entry for the usual SENDSPIN_USER_ID, so that the bundled system bus
-# knows a player running as it. Nothing runs as this account unless that is set.
-RUN useradd --uid 1000 --user-group --no-create-home --shell /usr/sbin/nologin sendspin
-
 COPY --from=build /stage/usr/local/bin/sendspin-cli /usr/bin/sendspin-cli
 COPY --from=build /build-info.txt /usr/share/sendspin-cli/BUILD-INFO.txt
 COPY rootfs/ /
