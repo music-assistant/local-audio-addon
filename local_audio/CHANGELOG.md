@@ -2,8 +2,11 @@
 
 ## 0.3.4
 
-- A Compose project for standalone operation, `docker-compose.standalone.yml` with
-  `.env.example`. The Home Assistant app is unchanged.
+- `docker-compose.yml` is now a Compose project for standalone operation with the
+  published image, configured through `.env` (see `.env.example`). The file that
+  builds from source is now `docker-compose.build.yml`: use
+  `docker compose -f docker-compose.build.yml` to keep using it, and move the
+  settings you changed in it. The Home Assistant app is unchanged.
 
 ## 0.3.3
 
