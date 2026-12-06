@@ -2,12 +2,10 @@
 
 ## 0.3.4
 
-- Music Assistant now offers to pair with this player, with the 6-digit code,
-  wherever it runs, and lists it as a regular player: visible, kept when it
-  disconnects, and available to Home Assistant. The player names its
-  manufacturer **Open Home Foundation** instead of **Music Assistant**, a name
-  the server keeps for its own web and app players, which it never offers to
-  pair and keeps hidden and private (#72).
+- Music Assistant now offers pairing for this player and lists it as a regular
+  player: visible, kept when it disconnects and available to Home Assistant. The
+  player names its manufacturer **Open Home Foundation** instead of **Music
+  Assistant**, a name the server keeps for its own web and app players (#72).
 
 ## 0.3.3
 
