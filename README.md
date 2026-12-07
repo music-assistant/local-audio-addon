@@ -17,11 +17,52 @@ Discovery and playback are local-network only. There is no reverse-proxy,
 HTTPS or overlay-network story, and deployments other than Docker Compose and
 the Home Assistant app are not supported.
 
-## Quickstart with Docker Compose
+## Docker Compose with the published image
+
+`docker-compose.yml` and `.env.example` are a ready-to-use project for
+a Linux host with Docker, using the published image. It is not meant for Home
+Assistant OS, which installs the [Home Assistant app](#home-assistant-app).
 
 ```sh
+cp .env.example .env
 docker compose up -d
 docker compose logs -f
+```
+
+It plays through ALSA by default. For the sound server of the host, uncomment the
+PulseAudio or PipeWire lines in `docker-compose.yml`, both under
+`environment` and under `volumes`, and set `SENDSPIN_OUTPUT` in the `.env`.
+
+It differs from `docker-compose.build.yml` in these ways:
+
+- **The player runs as a regular user**, `SENDSPIN_USER_ID` and
+  `SENDSPIN_USER_GROUP` (1000 in `.env.example`, root without them), which must
+  be allowed to use the audio socket of the host. The image needs to support
+  `SENDSPIN_USER_ID`.
+- **It announces itself through the Avahi of the host**, over the mounted D-Bus
+  socket, so Avahi has to run on the host. Without it, set `SENDSPIN_SERVER`. On
+  hosts with AppArmor (for example Ubuntu) `docker-default` blocks the
+  registration, so the file sets `apparmor=unconfined`, which removes the AppArmor
+  protection of the container.
+- **It is named after the host** unless `SENDSPIN_NAME` is set.
+- **The control socket is on the host**, as `control.sock` in
+  `LOCAL_AUDIO_SOCKET_DIR` (default `/run/sendspin-cli/socket`), mode `0600` and
+  owned by the user above.
+- **A second player** on the same host needs its own `SENDSPIN_PORT`, its own
+  `LOCAL_AUDIO_SOCKET_DIR` and its own project name (`-p`), which gives it its own
+  `/data` volume.
+
+The other options are the `SENDSPIN_*` variables of the table above, set in the
+`.env`. A server has to pair with the player before it can play, see
+[Pairing](#pairing).
+
+## Quickstart with Docker Compose
+
+`docker-compose.build.yml` builds the image from this repository.
+
+```sh
+docker compose -f docker-compose.build.yml up -d
+docker compose -f docker-compose.build.yml logs -f
 ```
 
 Music Assistant discovers the player over mDNS and connects back in on port
@@ -98,7 +139,7 @@ What the event was arrives in the environment:
 
 Anything unknown for an event is unset rather than empty, so `[ -n "$SENDSPIN_SERVER_ID" ]`
 means what it looks like. To read one of them inside a command written in
-`docker-compose.yml`, double the dollar — `$$SENDSPIN_EVENT`. A single `$` is
+a Compose file, double the dollar — `$$SENDSPIN_EVENT`. A single `$` is
 expanded by `docker compose` itself before the container starts, so the hook is
 handed an empty string, and a command that quietly does nothing is a hard fault to
 track down. The Home Assistant app offers the same two as
@@ -114,7 +155,7 @@ It moves that format to the front of the list this player advertises, so a
 server encodes to it in preference to anything else; everything the device takes
 is still offered behind it. The sharp edge is that a format the output cannot
 advertise is a refusal to start rather than a fallback, and under the shipped
-`docker-compose.yml`'s `restart: unless-stopped` that is a container looping on
+`restart: unless-stopped` of the Compose files that is a container looping on
 the same refusal. The player advertises stereo formats only for now, so the
 channel count must be `2`, even where `sendspin-cli -l` lists more for the
 device: `-l` reports what the device takes, not what the player offers. Pick
@@ -265,7 +306,7 @@ covers what that looks like in a log and how long it keeps trying.
 
 Bind-mount the host's PulseAudio socket, point `PULSE_SERVER` at where it landed
 and set `SENDSPIN_OUTPUT` to `pulse`, or to `pulse:<sink>` for a specific one;
-`docker-compose.yml` carries the mount and the environment commented out. A bare
+both Compose files carry the mount commented out. A bare
 `pulse` follows whichever sink the server calls default, resolved afresh at every
 stream.
 
@@ -318,7 +359,7 @@ logs no such line.
 ## Discovery, Avahi and D-Bus
 
 The image bundles `dbus` and `avahi-daemon` so that a plain
-`docker compose up` is discoverable with no host setup. Whether they actually
+`docker compose -f docker-compose.build.yml up` is discoverable with no host setup. Whether they actually
 start is decided once, at container start, and the container logs which branch
 it took:
 
@@ -610,7 +651,7 @@ of publishing an empty body. A release wanting more than the sections say is
 still edited by hand afterwards.
 
 Attached to it is a `docker-compose.yml` pinned to the released image, which
-`scripts/compose_pinned.sh` generates from the one in this repository by
+`scripts/compose_pinned.sh` generates from `docker-compose.build.yml` by
 replacing `build: .` with the image that was published. It is generated rather
 than kept as a second copy so the two cannot drift, and it is never committed.
 
