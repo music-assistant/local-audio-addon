@@ -46,8 +46,10 @@ install -m 600 /dev/null "${SENDSPIN_CONF}"
     # below is not: upstream's defaults name the library this is built on, and a
     # server's device list should name the product instead. They are settable
     # from neither deployment because the product is this image, not something a
-    # user assembles.
-    printf 'manufacturer = %s\n' 'Music Assistant'
+    # user assembles. The manufacturer must not be `Music Assistant`: the server
+    # reserves that for its own web and app players, which it never offers to
+    # pair and keeps hidden and private.
+    printf 'manufacturer = %s\n' 'Open Home Foundation'
     printf 'product-name = %s\n' 'Local Audio'
     if [ -n "${SENDSPIN_BUFFER_MS}" ]; then
         printf 'buffer-ms = %s\n' "$((10#${SENDSPIN_BUFFER_MS}))"

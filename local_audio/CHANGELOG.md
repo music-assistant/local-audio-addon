@@ -1,12 +1,19 @@
 # Changelog
 
-## 0.3.4
+## 0.3.5
 
 - `docker-compose.yml` is now a Compose project for standalone operation with the
   published image, configured through `.env` (see `.env.example`). The file that
   builds from source is now `docker-compose.build.yml`: use
   `docker compose -f docker-compose.build.yml` to keep using it, and move the
   settings you changed in it. The Home Assistant app is unchanged.
+
+## 0.3.4
+
+- Music Assistant now offers pairing for this player and lists it as a regular
+  player: visible, kept when it disconnects and available to Home Assistant. The
+  player names its manufacturer **Open Home Foundation** instead of **Music
+  Assistant**, a name the server keeps for its own web and app players (#72).
 
 ## 0.3.3
 

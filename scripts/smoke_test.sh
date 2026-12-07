@@ -1110,8 +1110,8 @@ check_advertise_mode() {
     # Written on every start from neither deployment's configuration, so they are asserted on the
     # unconfigured player: an image that only reported itself properly when configured would be
     # reporting the library's identity to nearly everybody.
-    assert_config_line "$container" '^manufacturer = Music Assistant$' \
-        'the device list is told this image made the player, not the library it is built on'
+    assert_config_line "$container" '^manufacturer = Open Home Foundation$' \
+        'the device list names the maker, not the library or a name the server keeps for itself'
     assert_config_line "$container" '^product-name = Local Audio$' \
         'and told what the product is'
 
