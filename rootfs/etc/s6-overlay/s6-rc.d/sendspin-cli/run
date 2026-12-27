@@ -13,7 +13,7 @@ sendspin::warn_if_id_is_set
 # user wrote, and upstream reports a device it cannot open by itself. The card
 # switch goes first, because it is what creates the source the check looks for.
 if [ -n "${SUPERVISOR_TOKEN:-}" ] && [ "${SENDSPIN_INPUT%%:*}" = pulse ]; then
-    sendspin::apply_input_card_profile
+    sendspin::apply_card_profile input "${SENDSPIN_INPUT_CARD_PROFILE}"
     if ! sendspin::app_input_is_usable; then
         SENDSPIN_INPUT=''
     fi

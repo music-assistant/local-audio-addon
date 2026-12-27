@@ -115,10 +115,10 @@ server encodes to it in preference to anything else; everything the device takes
 is still offered behind it. The sharp edge is that a format the output cannot
 advertise is a refusal to start rather than a fallback, and under the shipped
 `docker-compose.yml`'s `restart: unless-stopped` that is a container looping on
-the same refusal. The player advertises stereo formats only for now, so the
-channel count must be `2`, even where `sendspin-cli -l` lists more for the
-device: `-l` reports what the device takes, not what the player offers. Pick
-from the formats in the `Advertising N formats` line the player logs at start.
+the same refusal. The channel count is `2`, or `6` or `8` on an output with the
+channels for 5.1 or 7.1. `sendspin-cli -l` can list more for the device: `-l`
+reports what the device takes, not what the player offers. Pick from the formats
+in the `Advertising N formats` line the player logs at start.
 The app has no such DAC to hold: it plays through Home Assistant's
 PulseAudio, which converts.
 
@@ -369,9 +369,9 @@ passing the matching digest, which is what CI does per architecture. A plain
 
 `local_audio/` is the app manifest, wrapping this same image, so the runtime
 behaviour described above is shared. It reads its `name`, `log_level`, `input`,
-`input_source`, `input_card_profile`, `server`, `buffer_ms`, `port`, `allow_unpaired`,
-`local_pairing`, `local_pairing_port`, `hook_start` and `hook_stop` from the app
-options instead of the environment.
+`input_source`, `input_card_profile`, `output_card_profile`, `server`, `buffer_ms`,
+`port`, `allow_unpaired`, `local_pairing`, `local_pairing_port`, `hook_start` and
+`hook_stop` from the app options instead of the environment.
 
 The app's `input` is a dropdown rather than upstream's value. `test_tone` renders
 as `input = tone`. `audio_panel` renders as `input = pulse`, which captures from
@@ -390,6 +390,14 @@ sticky, and only to a profile that is listed, is not `available: no`, has an inp
 and keeps the card's current `output:` side. PulseAudio itself accepts any profile,
 including one that drops the sink. Anything else is a log line, and the player
 starts either way.
+
+`output_card_profile` is the same for the output, and the way to 5.1 and 7.1: the
+player offers them only on a sink with six or eight channels, which a card has on
+such a profile. It needs a profile with an output that keeps the card's current
+`input:` side. The `sendspin-init` oneshot switches it, ahead of the output check
+and of the input's switch, so that `input_card_profile` can add an input to the new
+output; a card already on that output is left alone, whatever input it has. It has
+no Compose equivalent either: put the card on the profile on the host.
 
 `local_pairing` is on by default there, and binds the endpoint to `172.30.32.1`,
 the host's side of Home Assistant OS's `hassio` network: Music Assistant runs on

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Unit checks for the pactl parsing in rootfs/usr/lib/sendspin-cli/common.sh: the silent-output
-# check, the input check and the input card profile.
+# check, the input check and the card profiles.
 #
 # `pactl`'s output format is not this repo's to keep stable, and a format that moved would turn
 # the warnings off with no symptom anywhere -- on an image that still builds and still boots. So
@@ -190,6 +190,38 @@ Card #2
 	Ports:
 		analog-input-headset-mic: Headset Microphone (type: Headset, priority: 8800, latency offset: 0 usec, availability group: Legacy 1, availability unknown)
 			Part of profile(s): input:analog-stereo, output:analog-stereo+input:analog-stereo'
+
+# Two cards with 5.1 and 7.1 profiles: a graphics card with nothing on its HDMI sockets, and an
+# onboard one with a microphone in use. `pactl list cards` against pipewire-pulse, posted in
+# luisbocanegra/linux-guide-split-audio-ports#28, trimmed to the profiles of the first HDMI socket
+# and, on the onboard card, to stereo and 5.1.
+readonly CARDS_MULTI_CHANNEL='Card #52
+	Name: alsa_card.pci-0000_01_00.1
+	Driver: alsa
+	Owner Module: n/a
+	Profiles:
+		off: Off (sinks: 0, sources: 0, priority: 0, available: yes)
+		output:hdmi-stereo: Digital Stereo (HDMI) Output (sinks: 1, sources: 0, priority: 5900, available: no)
+		output:hdmi-surround: Digital Surround 5.1 (HDMI) Output (sinks: 1, sources: 0, priority: 800, available: no)
+		output:hdmi-surround71: Digital Surround 7.1 (HDMI) Output (sinks: 1, sources: 0, priority: 800, available: no)
+		pro-audio: Pro Audio (sinks: 4, sources: 0, priority: 1, available: yes)
+	Active Profile: off
+
+Card #53
+	Name: alsa_card.pci-0000_00_1b.0
+	Driver: alsa
+	Owner Module: n/a
+	Profiles:
+		off: Off (sinks: 0, sources: 0, priority: 0, available: yes)
+		output:analog-stereo+input:analog-stereo: Analog Stereo Duplex (sinks: 1, sources: 1, priority: 6565, available: yes)
+		output:analog-stereo: Analog Stereo Output (sinks: 1, sources: 0, priority: 6500, available: yes)
+		output:iec958-stereo+input:analog-stereo: Digital Stereo (IEC958) Output + Analog Stereo Input (sinks: 1, sources: 1, priority: 5565, available: yes)
+		output:iec958-stereo: Digital Stereo (IEC958) Output (sinks: 1, sources: 0, priority: 5500, available: yes)
+		output:analog-surround-51+input:analog-stereo: Analog Surround 5.1 Output + Analog Stereo Input (sinks: 1, sources: 1, priority: 1365, available: yes)
+		output:analog-surround-51: Analog Surround 5.1 Output (sinks: 1, sources: 0, priority: 1300, available: yes)
+		input:analog-stereo: Analog Stereo Input (sinks: 0, sources: 1, priority: 65, available: yes)
+		pro-audio: Pro Audio (sinks: 2, sources: 2, priority: 1, available: yes)
+	Active Profile: output:analog-stereo+input:analog-stereo'
 
 # ==============================================================================
 # Which sink gets looked at
@@ -811,6 +843,11 @@ check_the_bail_outs() {
             pass 'and the outputs that are there are listed, so the right one can be picked' ;;
         *) fail 'and the outputs that are there are listed, so the right one can be picked' ;;
     esac
+    case $out in
+        *'does not play to another output in its place, so nothing this player plays will be heard.'*)
+            pass 'and it says that nothing is played meanwhile' ;;
+        *) fail 'and it says that nothing is played meanwhile' ;;
+    esac
 
     # The same empty reading for the opposite reason: the sink is listed, so what failed was
     # reading it, and a wrong Audio panel selection is the wrong thing to send the reader after.
@@ -908,12 +945,12 @@ check_end_to_end() {
 }
 
 # ==============================================================================
-# The input card profile
+# The card profiles
 # ==============================================================================
 
 # One line per plan, so a whole decision is one assertion.
 plan_of() {
-    sendspin::card_profile_plan "$1" "$2" "$3" | paste -sd '|'
+    sendspin::card_profile_plan "$1" "$2" "$3" "$4" | paste -sd '|'
 }
 
 check_card_profiles() {
@@ -952,42 +989,78 @@ active	output:analog-stereo" "$(sendspin::pulse_card_profiles "$hda" <<< "$CARDS
 
     step 'deciding a switch'
 
-    assert_equal 'switch' "$(plan_of "$hda" output:analog-stereo+input:analog-stereo "$CARDS_HDA_UNPLUGGED")" \
+    assert_equal 'switch' "$(plan_of input "$hda" output:analog-stereo+input:analog-stereo "$CARDS_HDA_UNPLUGGED")" \
         'unplugged, the duplex profile is available and keeps the output'
     assert_equal "refuse|input:analog-stereo is not available on $hda" \
-        "$(plan_of "$hda" input:analog-stereo "$CARDS_HDA_UNPLUGGED")" \
+        "$(plan_of input "$hda" input:analog-stereo "$CARDS_HDA_UNPLUGGED")" \
         'the input-only profile is not available, which PulseAudio would switch to anyway'
     assert_equal "refuse|output:hdmi-stereo+input:analog-stereo is not available on $hda" \
-        "$(plan_of "$hda" output:hdmi-stereo+input:analog-stereo "$CARDS_HDA_UNPLUGGED")" \
+        "$(plan_of input "$hda" output:hdmi-stereo+input:analog-stereo "$CARDS_HDA_UNPLUGGED")" \
         'an unavailable profile is refused before what it would do to the output is weighed'
-    assert_equal 'already' "$(plan_of "$hda" output:analog-stereo "$CARDS_HDA_UNPLUGGED")" \
+    assert_equal 'already' "$(plan_of input "$hda" output:analog-stereo "$CARDS_HDA_UNPLUGGED")" \
         'the profile the card is on needs no switch'
-    assert_equal 'refuse|off has no input' "$(plan_of "$hda" off "$CARDS_HDA_UNPLUGGED")" \
+    assert_equal 'refuse|off has no input' "$(plan_of input "$hda" off "$CARDS_HDA_UNPLUGGED")" \
         'a profile with no input is no use to the input'
     assert_equal "refuse|$hda has no profile called output:analog-stereo+input:nope" \
-        "$(plan_of "$hda" output:analog-stereo+input:nope "$CARDS_HDA_UNPLUGGED")" \
+        "$(plan_of input "$hda" output:analog-stereo+input:nope "$CARDS_HDA_UNPLUGGED")" \
         'a profile that does not exist is refused by name'
     assert_equal 'refuse|alsa_card.gone is not among the cards PulseAudio lists' \
-        "$(plan_of alsa_card.gone output:analog-stereo+input:analog-stereo "$CARDS_HDA_UNPLUGGED")" \
+        "$(plan_of input alsa_card.gone output:analog-stereo+input:analog-stereo "$CARDS_HDA_UNPLUGGED")" \
         'so is a card that does not exist'
 
-    assert_equal 'switch' "$(plan_of "$usb" output:iec958-stereo+input:analog-stereo "$CARDS_USB_AND_HDA")" \
+    assert_equal 'switch' "$(plan_of input "$usb" output:iec958-stereo+input:analog-stereo "$CARDS_USB_AND_HDA")" \
         'on the USB adapter, adding the analog input to the S/PDIF output it is on'
     assert_equal "refuse|output:analog-stereo+input:iec958-stereo would change the output $usb plays to from output:iec958-stereo to output:analog-stereo" \
-        "$(plan_of "$usb" output:analog-stereo+input:iec958-stereo "$CARDS_USB_AND_HDA")" \
+        "$(plan_of input "$usb" output:analog-stereo+input:iec958-stereo "$CARDS_USB_AND_HDA")" \
         'an available profile that moves the output is refused'
     assert_equal "refuse|input:iec958-stereo would change the output $usb plays to from output:iec958-stereo to none" \
-        "$(plan_of "$usb" input:iec958-stereo "$CARDS_USB_AND_HDA")" \
+        "$(plan_of input "$usb" input:iec958-stereo "$CARDS_USB_AND_HDA")" \
         'so is one that drops it'
-    assert_equal 'already' "$(plan_of "$hda" output:analog-stereo+input:analog-stereo "$CARDS_USB_AND_HDA")" \
+    assert_equal 'already' "$(plan_of input "$hda" output:analog-stereo+input:analog-stereo "$CARDS_USB_AND_HDA")" \
         'the second card is judged on its own active profile'
 
     assert_equal 'output:analog-stereo+input:analog-stereo' \
-        "$(sendspin::card_profile_candidates "$hda" "$CARDS_HDA_UNPLUGGED")" \
+        "$(sendspin::card_profile_candidates input "$hda" "$CARDS_HDA_UNPLUGGED")" \
         'the profiles a refusal suggests are exactly the ones that would switch'
     assert_equal 'output:iec958-stereo+input:analog-stereo' \
-        "$(sendspin::card_profile_candidates "$usb" "$CARDS_USB_AND_HDA")" \
+        "$(sendspin::card_profile_candidates input "$usb" "$CARDS_USB_AND_HDA")" \
         'on the adapter too'
+
+    step 'deciding a switch for the output'
+
+    local gpu=alsa_card.pci-0000_01_00.1 pch=alsa_card.pci-0000_00_1b.0 on_surround on_mic added
+    on_surround=${CARDS_MULTI_CHANNEL/"Active Profile: output:analog-stereo+input:analog-stereo"/Active Profile: output:analog-surround-51}
+    on_mic=${CARDS_MULTI_CHANNEL/"Active Profile: output:analog-stereo+input:analog-stereo"/Active Profile: input:analog-stereo}
+
+    assert_equal 'switch' \
+        "$(plan_of output "$pch" output:analog-surround-51+input:analog-stereo "$CARDS_MULTI_CHANNEL")" \
+        'a 5.1 profile that keeps the input is switched to'
+    assert_equal "refuse|output:analog-surround-51 would change the input of $pch from input:analog-stereo to none" \
+        "$(plan_of output "$pch" output:analog-surround-51 "$CARDS_MULTI_CHANNEL")" \
+        'one that drops the input is refused'
+    assert_equal "refuse|output:hdmi-surround is not available on $gpu" \
+        "$(plan_of output "$gpu" output:hdmi-surround "$CARDS_MULTI_CHANNEL")" \
+        'so is one with nothing on the socket'
+    assert_equal "refuse|input:analog-stereo has no output" \
+        "$(plan_of output "$pch" input:analog-stereo "$CARDS_MULTI_CHANNEL")" \
+        'and one with no output'
+    assert_equal "refuse|there is no telling from the names whether pro-audio keeps the input $pch is on now, output:analog-stereo+input:analog-stereo" \
+        "$(plan_of output "$pch" pro-audio "$CARDS_MULTI_CHANNEL")" \
+        'and one whose name does not say what it does to the input'
+    assert_equal 'switch' "$(plan_of output "$pch" output:analog-surround-51+input:analog-stereo "$on_mic")" \
+        'a card on an input alone can be given an output'
+    assert_equal 'output:iec958-stereo+input:analog-stereo, output:analog-surround-51+input:analog-stereo' \
+        "$(sendspin::card_profile_candidates output "$pch" "$CARDS_MULTI_CHANNEL")" \
+        'the profiles suggested keep the input and leave out the output it is on'
+
+    step 'an output and an input profile on one card'
+
+    added=output:analog-surround-51+input:analog-stereo
+    assert_equal 'switch' "$(plan_of input "$pch" "$added" "$on_surround")" \
+        'the input is added to the output that was just switched to'
+    assert_equal 'already' "$(plan_of output "$pch" output:analog-surround-51 \
+        "${CARDS_MULTI_CHANNEL/"Active Profile: output:analog-stereo+input:analog-stereo"/Active Profile: $added}")" \
+        'and at the next start the output is not refused for the input added to it'
 }
 
 main() {

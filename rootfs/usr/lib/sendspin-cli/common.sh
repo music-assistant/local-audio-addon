@@ -33,7 +33,7 @@ sendspin::log() {
 
 # Populate SENDSPIN_NAME, SENDSPIN_OUTPUT, SENDSPIN_LOG_LEVEL, SENDSPIN_SERVER,
 # SENDSPIN_BUFFER_MS, SENDSPIN_PORT, SENDSPIN_AUDIO_FORMAT, SENDSPIN_ALLOW_UNPAIRED, SENDSPIN_INPUT,
-# SENDSPIN_INPUT_CARD_PROFILE,
+# SENDSPIN_INPUT_CARD_PROFILE, SENDSPIN_OUTPUT_CARD_PROFILE,
 # SENDSPIN_HOOK_START, SENDSPIN_HOOK_STOP, SENDSPIN_LOCAL_PAIRING,
 # SENDSPIN_LOCAL_PAIRING_ADDRESS, SENDSPIN_LOCAL_PAIRING_PORT,
 # SENDSPIN_KEEP_OUTPUT_ALIVE, SENDSPIN_RELEASE_DEVICE, SENDSPIN_ALSA_MIXER and
@@ -99,6 +99,7 @@ sendspin::read_options() {
             IFS= read -r -d '' input
             IFS= read -r -d '' input_source
             IFS= read -r -d '' SENDSPIN_INPUT_CARD_PROFILE
+            IFS= read -r -d '' SENDSPIN_OUTPUT_CARD_PROFILE
         } < <(jq -j '
             [
                 (.name // ""),
@@ -114,7 +115,8 @@ sendspin::read_options() {
                 (.local_pairing_port // ""),
                 (.input // ""),
                 (.input_source // ""),
-                (.input_card_profile // "")
+                (.input_card_profile // ""),
+                (.output_card_profile // "")
             ] | map((tostring | gsub("\u0000"; "")) + "\u0000") | add
         ' <<< "${config}")
 
@@ -172,6 +174,7 @@ sendspin::read_options() {
     # Add-on only: switching a card changes it for every app on the host, which
     # is not a container's to do to a desktop it shares.
     SENDSPIN_INPUT_CARD_PROFILE="${SENDSPIN_INPUT_CARD_PROFILE:-}"
+    SENDSPIN_OUTPUT_CARD_PROFILE="${SENDSPIN_OUTPUT_CARD_PROFILE:-}"
 
     # Not add-on options, like SENDSPIN_AUDIO_FORMAT: all four act on an ALSA
     # output only, and the add-on always plays through PulseAudio.
@@ -201,7 +204,7 @@ sendspin::read_options() {
     # within a line: whoever may set an option may already run what they like.
     for name in SENDSPIN_NAME SENDSPIN_OUTPUT SENDSPIN_LOG_LEVEL SENDSPIN_SERVER \
         SENDSPIN_BUFFER_MS SENDSPIN_PORT SENDSPIN_AUDIO_FORMAT SENDSPIN_ALLOW_UNPAIRED SENDSPIN_INPUT \
-        SENDSPIN_INPUT_CARD_PROFILE SENDSPIN_HOOK_START SENDSPIN_HOOK_STOP SENDSPIN_LOCAL_PAIRING \
+        SENDSPIN_INPUT_CARD_PROFILE SENDSPIN_OUTPUT_CARD_PROFILE SENDSPIN_HOOK_START SENDSPIN_HOOK_STOP SENDSPIN_LOCAL_PAIRING \
         SENDSPIN_LOCAL_PAIRING_ADDRESS SENDSPIN_LOCAL_PAIRING_PORT \
         SENDSPIN_KEEP_OUTPUT_ALIVE SENDSPIN_RELEASE_DEVICE SENDSPIN_ALSA_MIXER \
         SENDSPIN_ALSA_MIXER_CURVE; do
@@ -889,7 +892,7 @@ sendspin::report_on_sinks() {
         done
 
         sendspin::log "The Home Assistant audio output this player is set to play through, ${target}, is not among the outputs PulseAudio lists."
-        sendspin::log 'PulseAudio falls back to its own default when that happens, so the audio is going to some other device, or to nowhere.'
+        sendspin::log 'PulseAudio does not play to another output in its place, so nothing this player plays will be heard.'
         if [ "${#names[@]}" -gt 0 ]; then
             sendspin::log 'The outputs it does list are:'
             for name in "${names[@]}"; do
@@ -1028,7 +1031,7 @@ sendspin::app_input_is_usable() {
 }
 
 # ==============================================================================
-# The input card profile.
+# The input and output card profiles.
 #
 # With nothing plugged into a line-in or mic, its ports lose their priority and
 # the card starts on an output-only profile with no source at all. A duplex
@@ -1037,6 +1040,9 @@ sendspin::app_input_is_usable() {
 # asked for, including one that is not available or that drops the sink, so the
 # guarding is ours. Never sticky: that would stop automatic switching, headphones
 # included, for every app on the host.
+#
+# A sink has the channels of its profile, so a card plays 5.1 or 7.1 only on a
+# profile for it, and PulseAudio starts it on a stereo one.
 # ==============================================================================
 
 # From `pactl list cards` on stdin, the card named $1 as tab-separated lines:
@@ -1103,13 +1109,19 @@ sendspin::profile_side() {
     printf '%s\n' "${side}"
 }
 
-# What to do about switching card $1 to profile $2, given `pactl list cards` in
-# $3: `switch`, `already`, or `refuse` and the reason on the next line. Kept
-# apart from the pactl calls so the decision can be tested on canned output.
+# What to do about switching card $2 to profile $3 for its $1, `input` or
+# `output`, given `pactl list cards` in $4: `switch`, `already`, or `refuse` and
+# the reason on the next line. The other side of the card has to stay as it is.
+# Kept apart from the pactl calls so the decision can be tested on canned output.
 sendspin::card_profile_plan() {
-    local card=$1 profile=$2 cards=$3
+    local side=$1 card=$2 profile=$3 cards=$4
     local parsed active='' kind name sinks sources available
-    local found='' want_sources='' want_available='' active_out want_out want_in
+    local found='' want_count='' want_available='' want_side active_side want_kept active_kept
+    local kept=output change="the output ${card} plays to"
+
+    if [ "${side}" = output ]; then
+        kept=input change="the input of ${card}"
+    fi
 
     parsed=$(sendspin::pulse_card_profiles "${card}" <<< "${cards}")
     if [ -z "${parsed}" ]; then
@@ -1122,7 +1134,8 @@ sendspin::card_profile_plan() {
             active) active=${name} ;;
             profile)
                 if [ "${name}" = "${profile}" ]; then
-                    found=1 want_sources=${sources} want_available=${available}
+                    found=1 want_count=${sources} want_available=${available}
+                    [ "${side}" = input ] || want_count=${sinks}
                 fi
                 ;;
         esac
@@ -1140,23 +1153,31 @@ sendspin::card_profile_plan() {
         printf 'already\n'
         return 0
     fi
+    # The input switch adds an input to the output set here, and that is not to
+    # be undone, or refused, at the next start.
+    if [ "${side}" = output ] && want_side=$(sendspin::profile_side output "${profile}") \
+        && active_side=$(sendspin::profile_side output "${active}") \
+        && [ -n "${want_side}" ] && [ "${want_side}" = "${active_side}" ]; then
+        printf 'already\n'
+        return 0
+    fi
     if [ "${want_available}" = no ]; then
         printf 'refuse\n%s\n' "${profile} is not available on ${card}"
         return 0
     fi
 
-    if ! want_out=$(sendspin::profile_side output "${profile}") \
-        || ! want_in=$(sendspin::profile_side input "${profile}") \
-        || ! active_out=$(sendspin::profile_side output "${active}"); then
-        printf 'refuse\n%s\n' "there is no telling from the names whether ${profile} keeps the output ${card} is on now, ${active:-unknown}"
+    if ! want_side=$(sendspin::profile_side "${side}" "${profile}") \
+        || ! want_kept=$(sendspin::profile_side "${kept}" "${profile}") \
+        || ! active_kept=$(sendspin::profile_side "${kept}" "${active}"); then
+        printf 'refuse\n%s\n' "there is no telling from the names whether ${profile} keeps the ${kept} ${card} is on now, ${active:-unknown}"
         return 0
     fi
-    if [ -z "${want_in}" ] || [ "${want_sources}" = 0 ]; then
-        printf 'refuse\n%s\n' "${profile} has no input"
+    if [ -z "${want_side}" ] || [ "${want_count}" = 0 ]; then
+        printf 'refuse\n%s\n' "${profile} has no ${side}"
         return 0
     fi
-    if [ "${want_out}" != "${active_out}" ]; then
-        printf 'refuse\n%s\n' "${profile} would change the output ${card} plays to from ${active_out:-none} to ${want_out:-none}"
+    if [ "${want_kept}" != "${active_kept}" ]; then
+        printf 'refuse\n%s\n' "${profile} would change ${change} from ${active_kept:-none} to ${want_kept:-none}"
         return 0
     fi
 
@@ -1168,60 +1189,64 @@ sendspin::card_active_profile() {
     sendspin::pulse_card_profiles "$1" | awk -F '\t' '$1 == "active" { print $2 }'
 }
 
-# The profiles card $1 could be switched to, from `pactl list cards` in $2, on one line.
+# The profiles card $2 could be switched to for its $1, from `pactl list cards` in
+# $3, on one line.
 sendspin::card_profile_candidates() {
-    local card=$1 cards=$2 name out=''
+    local side=$1 card=$2 cards=$3 name out=''
     local -a names
 
     mapfile -t names < <(sendspin::pulse_card_profiles "${card}" <<< "${cards}" \
         | awk -F '\t' '$1 == "profile" { print $2 }')
     for name in "${names[@]}"; do
-        if [ "$(sendspin::card_profile_plan "${card}" "${name}" "${cards}")" = switch ]; then
+        if [ "$(sendspin::card_profile_plan "${side}" "${card}" "${name}" "${cards}")" = switch ]; then
             out="${out:+${out}, }${name}"
         fi
     done
     printf '%s\n' "${out}"
 }
 
-# Switches a card to SENDSPIN_INPUT_CARD_PROFILE, `<card>:<profile>`, when that is
-# safe, and logs why not otherwise. Card names cannot hold a colon -- PulseAudio's
-# namereg replaces one with `_` -- so the first colon is the separator. Advisory,
-# like the output check: every path returns success.
-sendspin::apply_input_card_profile() {
-    local value=${SENDSPIN_INPUT_CARD_PROFILE} card profile cards plan reason candidates after
+# Switches a card to $2, `<card>:<profile>`, for its $1, `input` or `output`, when
+# that is safe, and logs why not otherwise. Card names cannot hold a colon --
+# PulseAudio's namereg replaces one with `_` -- so the first colon is the
+# separator. Advisory, like the output check: every path returns success.
+sendspin::apply_card_profile() {
+    local side=$1 value=$2 card profile cards plan reason candidates before after
+    local fitting='keep its output and add an input'
 
     [ -n "${value}" ] || return 0
+    [ "${side}" = input ] || fitting='keep its input and change its output'
 
     card=${value%%:*}
     profile=${value#*:}
     if [ "${card}" = "${value}" ] || [ -z "${card}" ] || [ -z "${profile}" ]; then
-        sendspin::log "Not switching a card for the audio input: ${value} is not <card>:<profile>."
+        sendspin::log "Not switching a card for the audio ${side}: ${value} is not <card>:<profile>."
         return 0
     fi
 
     if ! [ -S "${PULSE_SOCKET}" ] || ! cards=$(sendspin::pactl list cards); then
-        sendspin::log "Not switching ${card} to ${profile} for the audio input: Home Assistant audio could not be asked."
+        sendspin::log "Not switching ${card} to ${profile} for the audio ${side}: Home Assistant audio could not be asked."
         return 0
     fi
 
-    plan=$(sendspin::card_profile_plan "${card}" "${profile}" "${cards}")
+    before=$(sendspin::card_active_profile "${card}" <<< "${cards}")
+    plan=$(sendspin::card_profile_plan "${side}" "${card}" "${profile}" "${cards}")
     case ${plan} in
         already)
-            sendspin::log "${card} is already on ${profile}, the profile set for the audio input."
+            sendspin::log "${card} is already on ${before}, so nothing is switched for the audio ${side}."
             return 0
             ;;
         refuse*)
             reason=${plan#refuse$'\n'}
-            sendspin::log "Not switching ${card} to ${profile} for the audio input: ${reason}."
-            candidates=$(sendspin::card_profile_candidates "${card}" "${cards}")
+            sendspin::log "Not switching ${card} to ${profile} for the audio ${side}: ${reason}."
+            candidates=$(sendspin::card_profile_candidates "${side}" "${card}" "${cards}")
             if [ -n "${candidates}" ]; then
-                sendspin::log "Profiles on ${card} that keep its output and add an input: ${candidates}"
+                sendspin::log "Profiles on ${card} that ${fitting}: ${candidates}"
             fi
             return 0
             ;;
     esac
 
-    sendspin::log "Switching ${card} from $(sendspin::card_active_profile "${card}" <<< "${cards}") to ${profile} for the audio input. This changes the card for every app on this machine; the Audio panel can switch it back."
+    sendspin::log "Switching ${card} from ${before} to ${profile} for the audio ${side}. This changes the card for every app on this machine; to switch it back: ha audio profile --card ${card} --name ${before}"
     if ! sendspin::pactl set-card-profile "${card}" "${profile}" > /dev/null; then
         sendspin::log "PulseAudio refused to switch ${card} to ${profile}."
     fi
@@ -1230,4 +1255,9 @@ sendspin::apply_input_card_profile() {
         after=$(sendspin::card_active_profile "${card}" <<< "${cards}")
     fi
     sendspin::log "${card} is now on ${after:-a profile that could not be read}."
+
+    # The Supervisor lists outputs from a cache that this switch does not refresh.
+    if [ "${side}" = output ] && [ "${after}" = "${profile}" ]; then
+        sendspin::log "Its output has a new name now. If an output is picked for this app in the Audio panel, run ha audio reload, pick the new one there and restart the app."
+    fi
 }

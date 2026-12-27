@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.5
+
+- The player can play 5.1 and 7.1, from Music Assistant 2.12 on, when the sound
+  card is on a profile with that many channels. A new **Output card profile**
+  setting switches a card to such a profile when the app starts (#74).
+- The log no longer says that PulseAudio plays to another output when the one
+  picked in the **Audio** panel is gone: nothing plays until another is picked.
+
 ## 0.3.4
 
 - Music Assistant now offers pairing for this player and lists it as a regular
