@@ -14,31 +14,34 @@ namespace ws = beast::websocket;
 using asio::ip::tcp;
 using nlohmann::json;
 
-struct Fixture {
+template<bool Ingress>
+struct HttpFixture {
     asio::io_context io, client;
     std::shared_ptr<manager::LogStore> logs = std::make_shared<manager::LogStore>();
     char data[32] = "/tmp/manager-http-XXXXXX";
     std::shared_ptr<manager::ProcessSupervisor> supervisor =
         std::make_shared<manager::ProcessSupervisor>(io, logs, [](int) {});
-    manager::HttpServer server{io, {.port = 0, .data = mkdtemp(data), .ingress_only = true,
+    manager::HttpServer server{io, {.port = 0, .data = mkdtemp(data), .ingress_only = Ingress,
                                     .mock_hardware = true}, logs, supervisor};
     tcp::endpoint endpoint{asio::ip::address_v4::loopback(), server.port()};
     std::jthread worker{[this] { io.run(); }};
-    ~Fixture() {
+    ~HttpFixture() {
         io.stop();
         worker.join();
         std::filesystem::remove_all(data);
     }
 
     http::response<http::string_body> get(std::string_view path, bool denied = false,
-                                          http::verb method = http::verb::get) {
+                                          http::verb method = http::verb::get, std::string body = {}) {
         tcp::socket socket(client);
         if (denied) {
             socket.open(tcp::v4());
             socket.bind({asio::ip::make_address("127.0.0.2"), 0});
         }
         socket.connect(endpoint);
-        http::request<http::empty_body> request(method, path, 11);
+        http::request<http::string_body> request(method, path, 11);
+        request.body() = std::move(body);
+        request.prepare_payload();
         request.set(http::field::host, "localhost");
         request.set("X-Ingress-Path", "/api/hassio_ingress/example");
         request.set("X-Forwarded-For", "172.30.32.2");
@@ -49,6 +52,73 @@ struct Fixture {
         return response;
     }
 };
+using Fixture = HttpFixture<true>;
+using Standalone = HttpFixture<false>;
+
+TEST_CASE_METHOD(Standalone, "Standalone audio discovery is read-only even with ingress headers") {
+    for (auto path : {"/api/devices", "/api/cards"}) {
+        auto result = json::parse(get(path).body());
+        REQUIRE(result.size() == 2);
+        auto target = std::string(path) + "/" + result.at(0).at("key").get<std::string>();
+        for (auto method : {http::verb::put, http::verb::post, http::verb::delete_})
+            REQUIRE(get(target, false, method).result_int() == 403);
+        for (auto suffix : {"/profile", "/mute", "/boot-mute", "/max-volume"})
+            REQUIRE(get(target + suffix, false, http::verb::put).result_int() == 403);
+        REQUIRE(get(target + "/test-tone", false, http::verb::post).result_int() == 403);
+    }
+    REQUIRE_FALSE(std::filesystem::exists(std::filesystem::path(data) / "advanced"));
+}
+
+TEST_CASE_METHOD(Fixture, "Ingress device settings, test tones and card controls") {
+    auto devices = [&] { return json::parse(get("/api/devices").body()); };
+    auto cards = [&] { return json::parse(get("/api/cards").body()); };
+    auto device = "/api/devices/" + devices()[1]["key"].get<std::string>();
+    auto card = "/api/cards/" + cards()[1]["key"].get<std::string>();
+    auto put = [&](const std::string& path, const std::string& body) {
+        return get(path, false, http::verb::put, body).result_int();
+    };
+    REQUIRE(devices()[1]["capabilities"]["channels"] == 8);
+    REQUIRE(devices()[0]["capabilities"]["rates"].back() == 192000);
+    REQUIRE(get(device, true, http::verb::put, R"({"hidden":true})").result_int() == 403);
+    REQUIRE(put(device, R"({"max_volume":101})") == 400);
+    REQUIRE(put(device, R"({"hidden":"yes"})") == 400);
+    REQUIRE(put(device, "{") == 400);
+    REQUIRE(put("/api/devices/unknown", "{}") == 404);
+    REQUIRE(put(card + "/profile", R"({"profile_name":"missing"})") == 400);
+    REQUIRE(put(card + "/boot-mute", R"({"boot_muted":"yes"})") == 400);
+    REQUIRE(put(card + "/mute", R"({"muted":1})") == 400);
+    auto tone = [&](std::string body) {
+        return get(device + "/test-tone", false, http::verb::post, body).result_int();
+    };
+    REQUIRE(tone("") == 200);
+    REQUIRE(tone(R"({"channel":"side-left"})") == 200);
+    REQUIRE(tone(R"({"channel":"missing"})") == 400);
+    REQUIRE(tone(R"({"frequency_hz":4294968296})") == 400);
+    REQUIRE(tone(R"({"amplitude":1.1})") == 400);
+    ws::stream<tcp::socket> socket(client);
+    socket.next_layer().connect(endpoint);
+    socket.handshake("localhost", "/ws/status");
+    beast::flat_buffer initial, event;
+    socket.read(initial);
+    REQUIRE(put(device, R"({"alias":"Den","hidden":true,"max_volume":80})") == 200);
+    socket.read(event);
+    REQUIRE(json::parse(beast::buffers_to_string(event.data()))["type"] == "devices_changed");
+    socket.close(ws::close_code::normal);
+    REQUIRE(put(card + "/boot-mute", R"({"boot_muted":"muted"})") == 200);
+    REQUIRE(put(card + "/profile", R"({"profile_name":"output:analog-surround-51"})") == 200);
+    REQUIRE(devices()[1]["capabilities"]["channels"] == 6);
+    REQUIRE(devices()[1]["alias"] == "Den");
+    REQUIRE(devices()[1]["hidden"] == true);
+    REQUIRE(cards()[1]["boot_muted"] == "muted");
+    REQUIRE(put(card + "/mute", R"({"muted":true})") == 200);
+    REQUIRE(cards()[1]["muted"] == true);
+    REQUIRE(put(card + "/max-volume", R"({"max_volume":-5})") == 200);
+    REQUIRE(devices()[1]["sink"]["volume"] == 0);
+    REQUIRE(devices()[1]["max_volume"] == 0);
+    REQUIRE(put(card + "/profile", R"({"profile_name":"off"})") == 200);
+    REQUIRE(cards()[1]["off"] == true);
+    REQUIRE(devices().size() == 1);
+}
 
 TEST_CASE_METHOD(Fixture, "Player API is read-only even for ingress clients") {
     REQUIRE(json::parse(get("/api/players").body()).empty());

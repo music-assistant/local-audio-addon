@@ -1,10 +1,12 @@
 #pragma once
+#include "audio_api.h"
 #include "config_paths.h"
 #include "log_store.h"
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/awaitable.hpp>
 
 namespace manager {
+class Stream;
 struct IngressGuard {
     static bool allows(const boost::asio::ip::address& peer);
 };
@@ -23,6 +25,9 @@ private:
     std::shared_ptr<LogStore> logs_;
     std::shared_ptr<ProcessSupervisor> supervisor_;
     boost::asio::ip::tcp::acceptor acceptor_;
+    using Viewers = std::vector<std::weak_ptr<Stream>>;
+    std::shared_ptr<Viewers> viewers_ = std::make_shared<Viewers>();
+    AudioApi audio_;
     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };
 }

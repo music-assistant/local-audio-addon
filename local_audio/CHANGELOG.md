@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+- The manager now lists audio devices and card profiles. Home Assistant
+  ingress clients can identify speaker channels with test tones, switch
+  profiles, and save device names and volume limits.
+
 ## 0.4.0
 
 - Local Audio now supervises the player and exposes read-only status and logs
