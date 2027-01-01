@@ -1,5 +1,5 @@
 #pragma once
-#include <boost/asio/io_context.hpp>
+#include <boost/asio/thread_pool.hpp>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -57,7 +57,8 @@ public:
     virtual bool suspend_sink(const std::string& sink, bool suspended) = 0;
     virtual bool play_test_tone(const Sink& sink, const Tone& tone) = 0;
 };
-std::unique_ptr<IAudioBackend> pulse_backend(boost::asio::io_context& io,
+// The owning worker serializes requests and retries and must join before backend destruction.
+std::unique_ptr<IAudioBackend> pulse_backend(boost::asio::thread_pool& worker,
     std::shared_ptr<LogStore> logs, std::function<void()> changed);
 
 class MockAudioBackend : public IAudioBackend {

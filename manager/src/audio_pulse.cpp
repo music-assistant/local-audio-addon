@@ -1,6 +1,7 @@
 #include "audio_backend.h"
 #include "log_store.h"
 #include <boost/asio/post.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <pulse/pulseaudio.h>
 #include <algorithm>
 #include <chrono>
@@ -103,13 +104,13 @@ void success(pa_context*, int ok, void* data) {
 
 class PulseAudioBackend final : public IAudioBackend {
 public:
-    PulseAudioBackend(boost::asio::io_context& io, std::shared_ptr<LogStore> logs,
+    PulseAudioBackend(boost::asio::thread_pool& worker, std::shared_ptr<LogStore> logs,
                       std::function<void()> changed)
-        : io_(io), logs_(std::move(logs)), changed_(std::move(changed)) {
+        : worker_(worker), retry_(worker), logs_(std::move(logs)), changed_(std::move(changed)) {
         if (main_.loop && pa_threaded_mainloop_start(main_.loop) == 0) {
             started_ = true;
             Lock lock(main_);
-            if (ensure_connected(lock)) return;
+            if (try_connect(lock)) return;
         }
         warn();
     }
@@ -125,7 +126,7 @@ public:
 
     AudioSnapshot snapshot() override {
         Lock lock(main_);
-        if (!ensure_connected(lock)) return {};
+        if (!ready()) return {};
         List<Card> cards;
         List<Sink> sinks;
         List<Source> sources;
@@ -141,20 +142,20 @@ public:
     bool set_card_profile(const std::string& card, const std::string& profile) override {
         Lock lock(main_);
         bool ok = false;
-        return ensure_connected(lock) && wait(lock, pa_context_set_card_profile_by_name(
+        return ready() && wait(lock, pa_context_set_card_profile_by_name(
             context_, card.c_str(), profile.c_str(), success, &ok)) && ok;
     }
 
     bool set_sink_mute(const std::string& sink, bool muted) override {
         Lock lock(main_);
         bool ok = false;
-        return ensure_connected(lock) && wait(lock, pa_context_set_sink_mute_by_name(
+        return ready() && wait(lock, pa_context_set_sink_mute_by_name(
             context_, sink.c_str(), muted, success, &ok)) && ok;
     }
 
     bool set_sink_volume(const std::string& sink, unsigned percent) override {
         Lock lock(main_);
-        if (percent > 100 || !ensure_connected(lock)) return false;
+        if (percent > 100 || !ready()) return false;
         pa_cvolume volume{};
         auto read_volume = [](pa_context*, const pa_sink_info* info, int end, void* data) {
             if (!end && info) *static_cast<pa_cvolume*>(data) = info->volume;
@@ -170,7 +171,7 @@ public:
     bool suspend_sink(const std::string& sink, bool suspended) override {
         Lock lock(main_);
         bool ok = false;
-        return ensure_connected(lock) && wait(lock, pa_context_suspend_sink_by_name(
+        return ready() && wait(lock, pa_context_suspend_sink_by_name(
             context_, sink.c_str(), suspended, success, &ok)) && ok;
     }
 
@@ -189,7 +190,7 @@ public:
         }
 
         Lock lock(main_);
-        if (!ensure_connected(lock) || tones_.contains(sink.name)) return false;
+        if (!ready() || tones_.contains(sink.name)) return false;
         const pa_sample_spec spec{PA_SAMPLE_S16NE, 44100, 1};
         auto stream = pa_stream_new(context_, "Speaker test", &spec, &map);
         if (!stream) return false;
@@ -299,7 +300,7 @@ private:
         else event_ = pa_context_rttime_new(context_, deadline,
             [](pa_mainloop_api*, pa_time_event*, const timeval*, void* data) {
                 auto& self = *static_cast<PulseAudioBackend*>(data);
-                boost::asio::post(self.io_, self.changed_);
+                boost::asio::post(self.worker_, self.changed_);
             }, this);
     }
 
@@ -307,21 +308,26 @@ private:
         if (logs_) logs_->append({{}, "warn", "audio", "manager", "PulseAudio unavailable"});
     }
 
-    // Retry only at operation boundaries, never from a callback or an in-flight wait.
-    bool ensure_connected(Lock& lock) {
-        if (ready()) return true;
-        if (!started_ || std::chrono::steady_clock::now() < retry_at_) return false;
+    void schedule_retry() {
+        retry_.expires_after(retry_delay_);
+        retry_delay_ = std::min(30s, retry_delay_ * 2);
+        retry_.async_wait([this](boost::system::error_code error) {
+            if (error) return;
+            Lock lock(main_);
+            if (!try_connect(lock)) return;
+            lock.unlock();
+            if (logs_) logs_->append({{}, "info", "audio", "manager", "PulseAudio reconnected"});
+            if (changed_) changed_();
+        });
+    }
+
+    bool try_connect(Lock& lock) {
         disconnect();
         context_ = pa_context_new(pa_threaded_mainloop_get_api(main_.loop), "local-audio-manager");
         if (!context_ || !connect(lock)) {
             disconnect();
-            retry_at_ = std::chrono::steady_clock::now() + retry_delay_;
-            retry_delay_ = std::min(30s, retry_delay_ * 2);
+            schedule_retry();
             return false;
-        }
-        if (retry_at_ != std::chrono::steady_clock::time_point{}) {
-            if (logs_) logs_->append({{}, "info", "audio", "manager", "PulseAudio reconnected"});
-            debounce();
         }
         retry_delay_ = 5s;
         return true;
@@ -333,9 +339,9 @@ private:
             self.wake_.notify_all();
             if (self.subscribed_ && !PA_CONTEXT_IS_GOOD(pa_context_get_state(context))) {
                 self.subscribed_ = false;
-                self.retry_at_ = std::chrono::steady_clock::now() + self.retry_delay_;
+                self.schedule_retry();
                 self.debounce();
-                boost::asio::post(self.io_, [logs = self.logs_] {
+                boost::asio::post(self.worker_, [logs = self.logs_] {
                     if (logs) logs->append({{}, "warn", "audio", "manager", "PulseAudio disconnected"});
                 });
             }
@@ -369,13 +375,13 @@ private:
         context_ = nullptr;
     }
 
-    boost::asio::io_context& io_;
+    boost::asio::thread_pool& worker_;
+    boost::asio::steady_timer retry_;
     std::shared_ptr<LogStore> logs_;
     std::function<void()> changed_;
     Mainloop main_;
     std::condition_variable_any wake_;
     bool started_ = false, subscribed_ = false;
-    std::chrono::steady_clock::time_point retry_at_{};
     std::chrono::seconds retry_delay_ = 5s;
     pa_context* context_ = nullptr;
     pa_time_event* event_ = nullptr;
@@ -383,8 +389,8 @@ private:
 };
 }
 
-std::unique_ptr<IAudioBackend> pulse_backend(boost::asio::io_context& io,
+std::unique_ptr<IAudioBackend> pulse_backend(boost::asio::thread_pool& worker,
     std::shared_ptr<LogStore> logs, std::function<void()> changed) {
-    return std::make_unique<PulseAudioBackend>(io, std::move(logs), std::move(changed));
+    return std::make_unique<PulseAudioBackend>(worker, std::move(logs), std::move(changed));
 }
 }

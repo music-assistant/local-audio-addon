@@ -168,16 +168,17 @@ HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr
                        std::shared_ptr<ProcessSupervisor> supervisor)
     : config_(std::move(config)), logs_(std::move(logs)), supervisor_(std::move(supervisor)),
       acceptor_(io, {asio::ip::make_address(config_.host), config_.port}) {
-    auto changed = [viewers = viewers_] {
-        for (auto& viewer : *viewers)
-            if (auto stream = viewer.lock()) stream->devices_changed();
+    auto notify = [&io, viewers = viewers_] {
+        asio::post(io, [viewers] {
+            for (auto& viewer : *viewers)
+                if (auto stream = viewer.lock()) stream->devices_changed();
+        });
     };
     // Queue initialization before accepting requests: even the initial connection can block.
-    asio::post(audio_worker_, [this, &io, changed] {
+    asio::post(audio_worker_, [this, notify] {
         auto backend = config_.mock_hardware ? std::make_unique<MockAudioBackend>()
-                                             : pulse_backend(io, logs_, changed);
-        audio_.emplace(config_.config().parent_path(), std::move(backend), config_.mock_hardware,
-                       [&io, changed] { asio::post(io, changed); }, logs_);
+                                             : pulse_backend(audio_worker_, logs_, notify);
+        audio_.emplace(config_.config().parent_path(), std::move(backend), config_.mock_hardware, notify, logs_);
     });
     accept();
 }
