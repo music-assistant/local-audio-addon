@@ -33,6 +33,8 @@ json HttpServer::status() const {
     auto uptime = std::chrono::steady_clock::now() - started_;
     return {{"version", MANAGER_VERSION},
             {"mode", AtomicYaml::advanced(config_.config()) ? "advanced" : "basic"},
+            {"players_count", supervisor_ ? supervisor_->size() : 0},
+            {"basic_player", supervisor_ ? supervisor_->basic_summary() : json(nullptr)},
             {"uptime_seconds", uptime / 1s}, {"rss_bytes", resident * sysconf(_SC_PAGESIZE)},
             {"mock_hardware", config_.mock_hardware}};
 }
@@ -82,6 +84,7 @@ class Stream : public std::enable_shared_from_this<Stream> {
     HttpServer& server_;
     std::shared_ptr<LogStore> logs_;
     size_t subscription_{};
+    std::weak_ptr<ProcessSupervisor> viewer_;
     LogFilter filter_;
     std::deque<std::string> pending_;
 
@@ -115,14 +118,22 @@ public:
     Stream(beast::tcp_stream socket, HttpServer& server, std::shared_ptr<LogStore> logs)
         : socket_(std::move(socket)), server_(server), logs_(std::move(logs)) {}
     ~Stream() {
+        if (auto supervisor = viewer_.lock()) supervisor->status_client(false);
         if (subscription_) logs_->unsubscribe(subscription_);
     }
 
-    asio::awaitable<void> run(const http::request<http::empty_body>& request, bool status) {
+    asio::awaitable<void> run(const http::request<http::string_body>& request, bool status,
+                              const std::shared_ptr<ProcessSupervisor>& supervisor) {
         socket_.set_option(ws::stream_base::timeout::suggested(beast::role_type::server));
         socket_.read_message_max(4096);
         co_await socket_.async_accept(request, use_awaitable);
-        if (status) snapshot();
+        if (status) {
+            if (supervisor) {
+                viewer_ = supervisor;
+                supervisor->status_client(true);
+            }
+            snapshot();
+        }
         else {
             auto executor = socket_.get_executor();
             subscription_ = logs_->subscribe([weak = weak_from_this(), executor](const LogEntry& entry) {
@@ -146,8 +157,9 @@ public:
     }
 };
 
-HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr<LogStore> logs)
-    : config_(std::move(config)), logs_(std::move(logs)),
+HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr<LogStore> logs,
+                       std::shared_ptr<ProcessSupervisor> supervisor)
+    : config_(std::move(config)), logs_(std::move(logs)), supervisor_(std::move(supervisor)),
       acceptor_(io, {asio::ip::make_address(config_.host), config_.port}) {
     accept();
 }
@@ -190,7 +202,7 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
     beast::flat_buffer buffer;
     for (;;) {
         stream.expires_after(15s);
-        http::request<http::empty_body> request;
+        http::request<http::string_body> request;
         co_await http::async_read(stream, buffer, request, use_awaitable);
         http::response<http::string_body> response(http::status::ok, request.version());
         response.keep_alive(request.keep_alive() && !forbidden);
@@ -199,15 +211,34 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
         auto split = target.find('?');
         auto path = target.substr(0, split);
         if (forbidden) response.result(http::status::forbidden);
+        else if (path == "/api/mode/promote") {
+            if (request.method() != http::verb::post)
+                response.result(http::status::method_not_allowed);
+            else {
+                try {
+                    if (!AtomicYaml::advanced(config_.config())) {
+                        YAML::Node node;
+                        node["advanced_mode"] = true;
+                        AtomicYaml::write(config_.config(), node);
+                    }
+                    response.body() = status().dump();
+                } catch (const std::exception& error) {
+                    logs_->append({{}, "error", "config", "manager", error.what()});
+                    response.result(http::status::internal_server_error);
+                }
+            }
+        }
         else if (request.method() != http::verb::get) response.result(http::status::method_not_allowed);
         else if (ws::is_upgrade(request) && (path == "/ws/status" || path == "/ws/logs")) {
             stream.expires_never();
             auto session = std::make_shared<Stream>(std::move(stream), *this, logs_);
-            co_await session->run(request, path == "/ws/status");
+            co_await session->run(request, path == "/ws/status", supervisor_);
             co_return;
         } else if (path == "/api/health" || path == "/api/health/live" || path == "/api/health/ready")
             response.body() = R"({"status":"ok"})";
         else if (path == "/api/status") response.body() = status().dump();
+        else if (path == "/api/players")
+            response.body() = (supervisor_ ? supervisor_->players() : json::array()).dump();
         else if (path == "/api/startup") response.body() = R"(["configuration","listening"])";
         else if (path == "/api/logs") {
             try {
