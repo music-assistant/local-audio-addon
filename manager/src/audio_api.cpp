@@ -1,5 +1,6 @@
 #include "audio_api.h"
 #include "alsa_capabilities.h"
+#include "atomic_yaml.h"
 #include "log_store.h"
 #include <algorithm>
 
@@ -10,6 +11,30 @@ AudioApi::AudioApi(std::filesystem::path dir, std::unique_ptr<IAudioBackend> bac
                    bool mock, std::function<void()> changed, std::shared_ptr<LogStore> logs)
     : store_(dir), logs_(std::move(logs)), backend_(std::move(backend)),
       changed_(std::move(changed)), mock_(mock) {}
+
+void AudioApi::apply_boot_mute(const std::filesystem::path& config) try {
+    if (!boot_mute_pending_) return;
+    boot_mute_pending_ = false;
+    if (!AtomicYaml::advanced(config)) return;
+    auto audio = backend_->snapshot();
+    if (!audio.available) {
+        // PulseAudio may start after the manager. Retry on its first recovery notification.
+        boot_mute_pending_ = true;
+        return;
+    }
+    for (const auto& card : audio.cards) {
+        auto mode = store_.card(identify(card.properties, card.name)).boot_muted;
+        if (mode != "muted" && mode != "unmuted") continue;
+        bool muted = mode == "muted";
+        for (const auto& sink : audio.sinks) {
+            if (sink.card == card.index && sink.muted != muted &&
+                !backend_->set_sink_mute(sink.name, muted))
+                logs_->append({{}, "warn", "audio", "manager", "Could not apply startup mute"});
+        }
+    }
+} catch (const std::exception& error) {
+    logs_->append({{}, "error", "audio", "manager", error.what()});
+}
 
 static Identity sink_id(const AudioSnapshot& audio, const Sink& sink) {
     auto card = std::ranges::find(audio.cards, sink.card, &Card::index);

@@ -13,12 +13,14 @@ class AudioApi {
     std::unique_ptr<IAudioBackend> backend_;
     std::function<void()> changed_;
     bool mock_;
+    bool boot_mute_pending_ = true;
     AudioResponse list(bool cards);
     AudioResponse update(bool cards, std::string_view key, std::string_view action,
                          const nlohmann::json& body);
 public:
     AudioApi(std::filesystem::path dir, std::unique_ptr<IAudioBackend> backend,
              bool mock, std::function<void()> changed, std::shared_ptr<LogStore> logs);
+    void apply_boot_mute(const std::filesystem::path& config);
     AudioResponse request(std::string_view method, std::string_view path, std::string_view body);
 };
 }

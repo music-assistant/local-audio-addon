@@ -73,6 +73,36 @@ TEST_CASE_METHOD(Directory, "Multi-output profiles inherit settings until an out
     REQUIRE(devices().back()["alias"] == "Second");
 }
 
+TEST_CASE_METHOD(Directory, "Startup mute runs once in Advanced Mode and never in Basic Mode") {
+    auto config = dir / "config.yaml";
+    auto backend = std::make_unique<MockAudioBackend>();
+    auto& hardware = *backend;
+    auto audio = hardware.snapshot();
+    auto& first = audio.cards.front();
+    auto& last = audio.cards.back();
+    DeviceStore store(dir);
+    store.save_card(identify(first.properties, first.name), {first.name, first.active_profile, "muted"});
+    store.save_card(identify(last.properties, last.name), {last.name, last.active_profile, "unmuted"});
+    REQUIRE(hardware.set_sink_mute(audio.sinks.back().name, true));
+    AudioApi api(dir, std::move(backend), true, [] {}, std::make_shared<LogStore>());
+    SECTION("Basic ignores saved settings even if the mode changes later") {
+        api.apply_boot_mute(config);
+        std::ofstream(config) << "{}";
+        api.apply_boot_mute(config);
+        REQUIRE_FALSE(hardware.snapshot().sinks.front().muted);
+        REQUIRE(hardware.snapshot().sinks.back().muted);
+    }
+    SECTION("Advanced applies both preferences but leaves later manual changes alone") {
+        std::ofstream(config) << "{}";
+        api.apply_boot_mute(config);
+        REQUIRE(hardware.snapshot().sinks.front().muted);
+        REQUIRE_FALSE(hardware.snapshot().sinks.back().muted);
+        REQUIRE(hardware.set_sink_mute(audio.sinks.front().name, false));
+        api.apply_boot_mute(config);
+        REQUIRE_FALSE(hardware.snapshot().sinks.front().muted);
+    }
+}
+
 TEST_CASE_METHOD(Directory, "Stable hardware priority and legacy migration on write") {
     Properties props;
     auto id = [&] { return identify(props, "default"); };
