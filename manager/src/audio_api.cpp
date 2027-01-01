@@ -237,7 +237,7 @@ AudioResponse AudioApi::sinks(std::string_view method, std::string_view path, co
         for (const auto& [name, def] : before) {
             auto item = describe(def);
             auto sink = live_sink(audio, name);
-            bool loaded = sink && def.owns(*sink);
+            bool loaded = sink && def.owns(*sink) && def.duplicate_slave.empty();
             item["loaded"] = loaded;
             item["module_index"] = loaded ? json(sink->owner_module) : json(nullptr);
             item["live_volume"] = loaded ? json(sink->volume) : json(nullptr);

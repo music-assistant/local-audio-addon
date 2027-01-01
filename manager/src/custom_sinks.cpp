@@ -170,9 +170,15 @@ void resolve(const AudioSnapshot& audio, std::string& name, Properties& identifi
 void resolve(const AudioSnapshot& audio, CustomSink& def) {
     if (def.remap()) resolve(audio, def.master, def.master_sink_identifiers);
     else {
+        def.duplicate_slave.clear();
         def.slave_identifiers.resize(def.slaves.size());
-        for (size_t i = 0; i < def.slaves.size(); ++i)
-            resolve(audio, def.slaves[i], def.slave_identifiers[i]);
+        for (size_t i = 0; i < def.slaves.size(); ++i) {
+            auto candidate = def.slaves[i];
+            resolve(audio, candidate, def.slave_identifiers[i]);
+            if (candidate != def.slaves[i] && std::ranges::find(def.slaves, candidate) != def.slaves.end())
+                def.duplicate_slave = candidate;
+            else def.slaves[i] = candidate;
+        }
     }
     def.validate();
 }
@@ -198,6 +204,7 @@ void save(const std::filesystem::path& path, const Definitions& defs) {
 }
 
 bool ready(const CustomSink& def, const AudioSnapshot& audio) {
+    if (!def.duplicate_slave.empty()) return false;
     for (const auto& name : def.dependencies()) {
         auto sink = live_sink(audio, name);
         if (!sink || !supports(sink->channels, def.master_channels)) return false;
@@ -278,6 +285,7 @@ unsigned CustomSinks::apply(const AudioSnapshot& audio, const Definitions& befor
         for (const auto& dep : def.dependencies())
             if (changed.contains(dep)) changed.insert(name);
         if (!changed.contains(name)) continue;
+        if (!def.duplicate_slave.empty()) return 409;
         for (const auto& dep : def.dependencies()) {
             if (after.contains(dep)) {
                 if (!supports(after.at(dep).channels(), def.master_channels)) return 400;

@@ -9,6 +9,7 @@ struct CustomSink {
     Names master_channels, slaves;
     Properties master_sink_identifiers;
     std::vector<Properties> slave_identifiers;
+    std::string duplicate_slave;
     int volume = 100;
     bool remix_explicit = false, remix = false;
 

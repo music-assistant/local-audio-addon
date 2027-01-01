@@ -134,6 +134,21 @@ TEST_CASE_METHOD(Sinks, "Remap and combine dependencies reload in order and reje
     REQUIRE(caps["a"]["rates"] == json::array({48000}));
 }
 
+TEST_CASE_METHOD(Sinks, "Colliding slave identities leave only the affected combine unavailable") {
+    std::ofstream(dir / "custom-sinks.yaml")
+        << "all:\n  slaves: [old_output, " << master << "]\n"
+        << "  slave_identifiers: [{device.bus_path: 'pci-0000:04:00.0'}, {}]\n";
+    REQUIRE(post("remap", remap("desk")).status == 200);
+    api.apply_saved_settings();
+    auto items = list()["sinks"];
+    REQUIRE(items[0]["slaves"] == Names{"old_output", master});
+    REQUIRE(items[0]["loaded"] == false);
+    REQUIRE(items[1]["loaded"] == true);
+    REQUIRE(api.request("GET", "/api/devices", "").status == 200);
+    REQUIRE(api.request("DELETE", "/api/sinks/all", "").status == 200);
+    REQUIRE(list()["sinks"].size() == 1);
+}
+
 TEST_CASE_METHOD(Sinks, "Audio events restore only missing sinks after restart and late USB arrival") {
     REQUIRE(post("remap", remap("desk")).status == 200);
     REQUIRE(post("combine", {{"name", "all"}, {"slaves", {"desk", usb}}}).status == 200);
