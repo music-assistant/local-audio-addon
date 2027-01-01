@@ -4,6 +4,7 @@ set -euo pipefail
 source /usr/lib/sendspin-cli/common.sh
 
 sendspin::read_options
+manager_port=$(sendspin::manager_port)
 
 sendspin::warn_if_output_changed_meaning
 
@@ -100,7 +101,24 @@ else
     sendspin::log "Dialling out to $(sendspin::redact_server "${SENDSPIN_SERVER}"); this player is not advertised."
 fi
 
-sendspin::exec_player \
-    --config "${SENDSPIN_CONF}" \
-    --state-dir "${SENDSPIN_STATE_DIR}" \
-    --control-socket "${SENDSPIN_CONTROL_SOCKET}"
+manager_args=(
+    --listen-host 0.0.0.0 --listen-port "${manager_port}"
+    --basic-player-bin /usr/bin/sendspin-cli
+    --basic-conf "${SENDSPIN_CONF}"
+    --basic-state-dir "${SENDSPIN_STATE_DIR}"
+    --basic-control-socket "${SENDSPIN_CONTROL_SOCKET}"
+)
+if [ -n "${SUPERVISOR_TOKEN:-}" ]; then
+    manager_args+=(--ingress-only)
+fi
+if [ -n "${SENDSPIN_USER_ID}" ]; then
+    uid=$((10#${SENDSPIN_USER_ID}))
+    gid=$((10#${SENDSPIN_USER_GROUP}))
+    sendspin::prepare_player_user "${uid}" "${gid}"
+    groups=$(sendspin::player_groups)
+    manager_args+=(--basic-uid "${uid}" --basic-gid "${gid}"
+        --basic-groups "${groups}" --basic-home "${SENDSPIN_USER_HOME}")
+fi
+
+unset SUPERVISOR_TOKEN WEB_PORT
+exec /usr/bin/local-audio-manager "${manager_args[@]}"

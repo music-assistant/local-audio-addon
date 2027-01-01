@@ -104,6 +104,7 @@ readonly CREDENTIAL=s3cr3t
 # add-on branch off, and what the stand-in refuses a request without -- so a token the container
 # failed to forward fails the run rather than passing unnoticed.
 readonly SUPERVISOR_TOKEN=smoke-supervisor-token
+readonly INGRESS_PORT=18173
 
 # What the stream-hook checks ask a hook to print, and it is written the way it is on purpose.
 #
@@ -463,6 +464,7 @@ start_supervisor() {
 
     python3 "$FAKE_SUPERVISOR" \
         --token "$SUPERVISOR_TOKEN" \
+        --ingress-port "$INGRESS_PORT" \
         --marker "$SUPERVISOR_MARKER" \
         ${options[@]+"${options[@]}"} \
         >"$log" 2>&1 &
@@ -502,6 +504,8 @@ assert_supervisor_requests() {
         cat "$SUPERVISOR_MARKER" >&2
         fail "$what -- $unexpected request(s) arrived unauthenticated or off-route"
     fi
+    grep -q ' GET /addons/self/options/config$' "$SUPERVISOR_MARKER" || fail 'options not fetched'
+    grep -q ' GET /addons/self/info$' "$SUPERVISOR_MARKER" || fail 'ingress port not fetched'
     pass "$what: $(head -1 "$SUPERVISOR_MARKER")"
 }
 
@@ -665,7 +669,7 @@ retire_player() {
 # the list that dies with it.
 start_player() {
     local name='' output='' log_level='' server='' apparmor='' stream='' data=''
-    local buffer_ms='' port='' audio_format='' legacy_id='' allow_unpaired='' input='' input_source=''
+    local buffer_ms='' port='' web_port='' audio_format='' legacy_id='' allow_unpaired='' input='' input_source=''
     local input_card_profile='' pulse=''
     local hook_start='' hook_stop=''
     local local_pairing='' local_pairing_port='' local_pairing_address='' socket_dir='' user_id='' user_group=''
@@ -684,6 +688,7 @@ start_player() {
             server) server=$value ;;
             buffer_ms) buffer_ms=$value ;;
             port) port=$value ;;
+            web_port) web_port=$value ;;
             audio_format) audio_format=$value ;;
             legacy_id) legacy_id=$value ;;
             allow_unpaired) allow_unpaired=$value ;;
@@ -781,6 +786,7 @@ start_player() {
 
     if [ -n "$user_id" ]; then args+=(--env "SENDSPIN_USER_ID=$user_id"); fi
     if [ -n "$user_group" ]; then args+=(--env "SENDSPIN_USER_GROUP=$user_group"); fi
+    if [ -n "$web_port" ]; then args+=(--env "WEB_PORT=$web_port"); fi
 
     # `audio_format` is served here too, though it is not an add-on option: a check can then
     # assert that the add-on does not take it even when a Supervisor offers it, which is a
@@ -1029,6 +1035,36 @@ unload_apparmor_profile() {
 # The checks
 # ==============================================================================
 
+assert_manager() {
+    local container=$1 client_id=$2 port=${3:-8096} url code
+    local -a curl=(docker exec "$container" curl -sS --max-time 3 --noproxy '*')
+    [ -n "$client_id" ] || fail 'no player identity to compare with the manager'
+    if [ "$MODE" = addon ]; then port=$INGRESS_PORT; fi
+    url="http://127.0.0.1:$port/api"
+    code=$("${curl[@]}" -o /dev/null -w '%{http_code}' "$url/health")
+    [ "$code" = 200 ] || fail "manager health returned $code"
+    "${curl[@]}" -f "$url/status" | docker exec -i "$container" jq -e '.mode == "basic"' >/dev/null ||
+        fail 'manager did not report basic mode'
+    if [ "$MODE" = addon ]; then
+        code=$("${curl[@]}" -o /dev/null -w '%{http_code}' \
+            "http://$(container_address_of "$container"):$port/api/status")
+        [ "$code" = 403 ] || fail "expected 403 from outside ingress, got $code"
+        pass 'the manager accepts loopback but rejects the Docker bridge address'
+    fi
+
+    # Allow the manager's idle (five-second) poll to catch up with control.sock.
+    local attempt
+    for ((attempt = 0; attempt < 15; attempt++)); do
+        if "${curl[@]}" -f "$url/players" | docker exec -i "$container" jq -e --arg id "$client_id" \
+            'length == 1 and .[0].id == "basic" and .[0].running == true and .[0].client_id == $id' >/dev/null; then
+            pass 'the healthy Basic Mode manager reports the running player from control.sock'
+            return
+        fi
+        sleep 1
+    done
+    fail 'the manager never reported the running player identified by control.sock'
+}
+
 # The default connection mode, and the one the add-on ships: no server configured, so the player
 # advertises itself and waits to be found. Everything the image exists for is on this path -- the
 # bundled dbus, avahi-daemon, and the avahi-compat shim the player registers through -- so it is
@@ -1136,6 +1172,7 @@ check_advertise_mode() {
         fail 'the control socket reported no client id, or one that is not a 32-byte key'
     fi
     pass 'the player identifies itself by its public key'
+    assert_manager "$container" "$(sed -n 's/^client id: //p' "$status_out")"
 
     token=$(pairing_token_of "$container")
     assert_token_kept_private "$container" "$token"
@@ -1607,9 +1644,10 @@ check_player_user() {
     [ "$MODE" = addon ] && expected='0:0'
 
     step 'a player user'
-    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" 'user_id=1234' 'user_group=1235'
+    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" 'user_id=1234' 'user_group=1235' \
+        'web_port=18096'
     container=$PLAYER
-    client_id_of "$container" >/dev/null
+    assert_manager "$container" "$(client_id_of "$container")" 18096
     wait_for_healthcheck "$container" "$BOOT_TIMEOUT_S" || {
         show_logs "$container"
         fail 'the health check failed with a player user set'
@@ -2353,7 +2391,7 @@ check_supervisor_was_asked() {
     container=$PLAYER
 
     assert_log "$container" 'listening on port 8928' 'the player came up on its port'
-    assert_supervisor_requests 'the stand-in Supervisor was asked, and only for its one route'
+    assert_supervisor_requests 'the stand-in Supervisor served authenticated options and ingress info'
     assert_config_line "$container" "^name = ${PLAYER_NAME}\$" \
         'the name in the config came from the API rather than the default'
     assert_config_line "$container" '^output = null$' \

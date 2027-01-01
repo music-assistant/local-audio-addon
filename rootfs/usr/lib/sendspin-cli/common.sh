@@ -400,15 +400,30 @@ sendspin::player_groups() {
     printf '%s\n' "${groups}"
 }
 
-# Replace this process with the player. As root unless SENDSPIN_USER_ID is set,
-# in which case what the player writes to is handed to that user first, at every
-# start: Docker creates a missing bind mount as root.
-sendspin::exec_player() {
-    if [ -z "${SENDSPIN_USER_ID}" ]; then
-        exec sendspin-cli "$@"
+sendspin::manager_port() {
+    local port=${WEB_PORT-8096} name=WEB_PORT
+    if [ -n "${SUPERVISOR_TOKEN:-}" ]; then
+        name='Supervisor ingress_port'
+        # Never fall back to a standalone listener on a shared HAOS network.
+        if ! port=$(printf 'Authorization: Bearer %s\n' "${SUPERVISOR_TOKEN}" |
+            curl --silent --show-error --fail --max-time 10 --header @- \
+                "${SUPERVISOR_API:-http://supervisor}/addons/self/info" |
+            jq -er 'select(.result == "ok") | .data.ingress_port'); then
+            sendspin::log "Could not read ${name} from /addons/self/info."
+            return 1
+        fi
     fi
+    if [[ ! ${port} =~ ^[0-9]{1,5}$ ]] || ((10#${port} < 1 || 10#${port} > 65535)); then
+        sendspin::log "Invalid ${name}: expected a port from 1 to 65535."
+        return 1
+    fi
+    printf '%d\n' "$((10#${port}))"
+}
 
-    local uid=$((10#${SENDSPIN_USER_ID})) gid=$((10#${SENDSPIN_USER_GROUP}))
+# Prepare the paths before the manager drops privileges in the player child.
+# Repeat on every start: Docker creates a missing bind mount as root.
+sendspin::prepare_player_user() {
+    local uid=$1 gid=$2
 
     mkdir -p "${SENDSPIN_USER_HOME}"
     chown -R "${uid}:${gid}" "${SENDSPIN_STATE_DIR}" "${SENDSPIN_USER_HOME}"
@@ -433,9 +448,6 @@ sendspin::exec_player() {
     fi
 
     sendspin::log "Running the player as user ${uid}, group ${gid}."
-    export HOME="${SENDSPIN_USER_HOME}"
-    exec setpriv --reuid "${uid}" --regid "${gid}" --groups "$(sendspin::player_groups)" \
-        --no-new-privs -- sendspin-cli "$@"
 }
 
 # Whether $1 is an IPv4 address of this network namespace. The add-on shares
