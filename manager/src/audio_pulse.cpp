@@ -60,7 +60,7 @@ Sink convert(const pa_sink_info& info) {
     for (unsigned i = 0; i < info.channel_map.channels; ++i)
         sink.channels.emplace_back(text(pa_channel_position_to_string(info.channel_map.map[i])));
     sink.muted = info.mute != 0;
-    sink.volume = (pa_cvolume_avg(&info.volume) * 100ULL + PA_VOLUME_NORM / 2) / PA_VOLUME_NORM;
+    sink.volume = (pa_cvolume_max(&info.volume) * 100ULL + PA_VOLUME_NORM / 2) / PA_VOLUME_NORM;
     switch (info.state) {
         case PA_SINK_RUNNING: sink.state = "RUNNING"; break;
         case PA_SINK_IDLE: sink.state = "IDLE"; break;
@@ -155,12 +155,13 @@ public:
     bool set_sink_volume(const std::string& sink, unsigned percent) override {
         Lock lock(main_);
         if (percent > 100 || !ensure_connected(lock)) return false;
-        List<Sink> result;
-        if (!wait(lock, pa_context_get_sink_info_by_name(
-                context_, sink.c_str(), collect<pa_sink_info, Sink>, &result))
-            || !result.complete || result.items.empty()) return false;
-        pa_cvolume volume;
-        pa_cvolume_set(&volume, result.items.front().channels.size(), PA_VOLUME_NORM * percent / 100);
+        pa_cvolume volume{};
+        auto read_volume = [](pa_context*, const pa_sink_info* info, int end, void* data) {
+            if (!end && info) *static_cast<pa_cvolume*>(data) = info->volume;
+        };
+        if (!wait(lock, pa_context_get_sink_info_by_name(context_, sink.c_str(), read_volume, &volume))
+            || !pa_cvolume_valid(&volume)) return false;
+        pa_cvolume_scale(&volume, PA_VOLUME_NORM * percent / 100);
         bool ok = false;
         return wait(lock, pa_context_set_sink_volume_by_name(
             context_, sink.c_str(), &volume, success, &ok)) && ok;
