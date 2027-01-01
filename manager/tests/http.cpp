@@ -1,0 +1,105 @@
+#include "http_server.h"
+#include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
+#include <boost/beast/websocket.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <thread>
+#include <zlib.h>
+
+namespace asio = boost::asio;
+namespace beast = boost::beast;
+namespace http = beast::http;
+namespace ws = beast::websocket;
+using asio::ip::tcp;
+using nlohmann::json;
+
+struct Fixture {
+    asio::io_context io, client;
+    std::shared_ptr<manager::LogStore> logs = std::make_shared<manager::LogStore>();
+    manager::HttpServer server{io, {.port = 0, .data = "/dev/null", .ingress_only = true,
+                                    .mock_hardware = true}, logs};
+    tcp::endpoint endpoint{asio::ip::address_v4::loopback(), server.port()};
+    std::jthread worker{[this] { io.run(); }};
+    ~Fixture() { io.stop(); }
+
+    http::response<http::string_body> get(std::string_view path, bool denied = false) {
+        tcp::socket socket(client);
+        if (denied) {
+            socket.open(tcp::v4());
+            socket.bind({asio::ip::make_address("127.0.0.2"), 0});
+        }
+        socket.connect(endpoint);
+        http::request<http::empty_body> request(http::verb::get, path, 11);
+        request.set(http::field::host, "localhost");
+        request.set("X-Ingress-Path", "/api/hassio_ingress/example");
+        request.set("X-Forwarded-For", "172.30.32.2");
+        http::write(socket, request);
+        beast::flat_buffer buffer;
+        http::response<http::string_body> response;
+        http::read(socket, buffer, response);
+        return response;
+    }
+};
+
+TEST_CASE_METHOD(Fixture, "HTTP health, status, startup and filtered log history") {
+    for (auto path : {"/api/health", "/api/health/live", "/api/health/ready"})
+        REQUIRE(get(path).result_int() == 200);
+    REQUIRE(get("/api/status", true).result_int() == 403);
+    auto status = json::parse(get("/api/status").body());
+    REQUIRE(status["mode"] == "basic");
+    REQUIRE(status["mock_hardware"] == true);
+    REQUIRE(status["rss_bytes"] > 0);
+    REQUIRE(json::parse(get("/api/startup").body()).is_array());
+    logs->append({{}, "info", "audio", "test", "new sink"});
+    logs->append({{}, "warn", "audio", "test", "new sink"});
+    auto history = json::parse(get("/api/logs?category=audio&level=info&search=new%20sink&limit=1").body());
+    REQUIRE(history.size() == 1);
+    REQUIRE(history[0]["level"] == "info");
+    REQUIRE(get("/api/logs?limit=-1").result_int() == 400);
+    REQUIRE(get("/api/missing").result_int() == 404);
+}
+
+TEST_CASE_METHOD(Fixture, "Embedded SPA is valid gzip at root and nested routes") {
+    auto page = get("/");
+    REQUIRE(page[http::field::content_encoding] == "gzip");
+    REQUIRE_FALSE(page[http::field::etag].empty());
+    REQUIRE(get("/players/one").body() == page.body());
+    unsigned char output[4096]{};
+    z_stream stream{};
+    stream.next_in = reinterpret_cast<unsigned char*>(page.body().data());
+    stream.avail_in = page.body().size();
+    stream.next_out = output;
+    stream.avail_out = sizeof(output);
+    REQUIRE(inflateInit2(&stream, 16 + MAX_WBITS) == Z_OK);
+    REQUIRE(inflate(&stream, Z_FINISH) == Z_STREAM_END);
+    inflateEnd(&stream);
+    std::string html(reinterpret_cast<char*>(output), stream.total_out);
+    REQUIRE(html.find("Scaffold Ready") != html.npos);
+}
+
+static json read_message(ws::stream<tcp::socket>& socket) {
+    beast::flat_buffer buffer;
+    socket.read(buffer);
+    return json::parse(beast::buffers_to_string(buffer.data()));
+}
+
+TEST_CASE_METHOD(Fixture, "WebSockets send status updates and filtered live logs") {
+    ws::stream<tcp::socket> socket(client);
+    socket.next_layer().connect(endpoint);
+    SECTION("status") {
+        socket.handshake("localhost", "/ws/status");
+        REQUIRE(read_message(socket)["mode"] == "basic");
+        REQUIRE(read_message(socket)["uptime_seconds"] >= 1);
+    }
+    SECTION("logs") {
+        logs->append({{}, "info", "audio", "test", "history"});
+        socket.handshake("localhost", "/ws/logs");
+        REQUIRE(read_message(socket)[0]["message"] == "history");
+        socket.write(asio::buffer(std::string(R"({"type":"subscribe","level":"warn"})")));
+        REQUIRE(read_message(socket)["type"] == "subscribed");
+        logs->append({{}, "info", "audio", "test", "ignored"});
+        logs->append({{}, "warn", "audio", "test", "live"});
+        REQUIRE(read_message(socket)["message"] == "live");
+    }
+    socket.close(ws::close_code::normal);
+}
