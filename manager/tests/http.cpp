@@ -41,6 +41,26 @@ struct Fixture {
     }
 };
 
+TEST_CASE("Dual-stack ingress checks the mapped IPv4 address") {
+    using asio::ip::make_address;
+    REQUIRE(manager::IngressGuard::allows(make_address("::ffff:172.30.32.2")));
+    REQUIRE(manager::IngressGuard::allows(make_address("::ffff:127.0.0.1")));
+    REQUIRE_FALSE(manager::IngressGuard::allows(make_address("::ffff:192.168.1.10")));
+}
+
+TEST_CASE_METHOD(Fixture, "Ingress keeps serving after a client resets before dispatch") {
+    io.stop();
+    worker.join();
+    tcp::socket socket(client);
+    socket.connect(endpoint);
+    socket.set_option(asio::socket_base::linger(true, 0));
+    socket.close();
+
+    io.restart();
+    worker = std::jthread([this] { io.run(); });
+    REQUIRE(get("/api/health").result_int() == 200);
+}
+
 TEST_CASE_METHOD(Fixture, "HTTP health, status, startup and filtered log history") {
     for (auto path : {"/api/health", "/api/health/live", "/api/health/ready"})
         REQUIRE(get(path).result_int() == 200);

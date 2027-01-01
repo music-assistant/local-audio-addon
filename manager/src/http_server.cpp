@@ -21,6 +21,8 @@ using nlohmann::json;
 using namespace std::chrono_literals;
 
 bool IngressGuard::allows(const asio::ip::address& peer) {
+    if (peer.is_v6() && peer.to_v6().is_v4_mapped())
+        return allows(asio::ip::make_address_v4(asio::ip::v4_mapped, peer.to_v6()));
     return peer == asio::ip::address_v4::loopback() || peer == asio::ip::address_v6::loopback()
         || peer == asio::ip::make_address_v4("172.30.32.2");
 }
@@ -158,7 +160,10 @@ void HttpServer::accept() {
 }
 
 asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
-    bool forbidden = config_.ingress_only && !IngressGuard::allows(socket.remote_endpoint().address());
+    beast::error_code ec;
+    const auto peer = socket.remote_endpoint(ec);
+    if (ec) co_return;
+    const bool forbidden = config_.ingress_only && !IngressGuard::allows(peer.address());
     beast::tcp_stream stream(std::move(socket));
     beast::flat_buffer buffer;
     for (;;) {
