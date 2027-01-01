@@ -2,11 +2,11 @@
 #include "atomic_yaml.h"
 #include "embedded_assets.h"
 #include <boost/asio/co_spawn.hpp>
-#include <boost/asio/detached.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
 #include <charconv>
+#include <exception>
 #include <fstream>
 #include <unistd.h>
 
@@ -152,9 +152,31 @@ HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr
     accept();
 }
 
+static void report_session_error(LogStore& logs, std::exception_ptr error) {
+    if (!error) return;
+    try {
+        std::rethrow_exception(error);
+    } catch (const boost::system::system_error& e) {
+        const auto ec = e.code();
+        if (ec == http::error::end_of_stream || ec == ws::error::closed ||
+            ec == asio::error::eof || ec == asio::error::connection_reset ||
+            ec == asio::error::broken_pipe || ec == asio::error::operation_aborted ||
+            ec == beast::error::timeout || ec == asio::error::timed_out)
+            return;
+        logs.append({{}, "warn", "http", "manager", e.what()});
+    } catch (const std::exception& e) {
+        logs.append({{}, "error", "http", "manager", e.what()});
+    } catch (...) {
+        logs.append({{}, "error", "http", "manager", "Unknown session exception"});
+    }
+}
+
 void HttpServer::accept() {
     acceptor_.async_accept([this](beast::error_code ec, tcp::socket socket) {
-        if (!ec) asio::co_spawn(acceptor_.get_executor(), serve(std::move(socket)), asio::detached);
+        if (!ec) {
+            asio::co_spawn(acceptor_.get_executor(), serve(std::move(socket)),
+                [logs = logs_](std::exception_ptr error) { report_session_error(*logs, error); });
+        }
         if (acceptor_.is_open()) accept();
     });
 }

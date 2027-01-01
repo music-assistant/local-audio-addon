@@ -3,6 +3,7 @@
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <future>
 #include <thread>
 #include <zlib.h>
 
@@ -101,6 +102,25 @@ static json read_message(ws::stream<tcp::socket>& socket) {
     beast::flat_buffer buffer;
     socket.read(buffer);
     return json::parse(beast::buffers_to_string(buffer.data()));
+}
+
+TEST_CASE_METHOD(Fixture, "A non-string WebSocket log filter records a session error") {
+    ws::stream<tcp::socket> socket(client);
+    socket.next_layer().connect(endpoint);
+    socket.handshake("localhost", "/ws/logs");
+    REQUIRE(read_message(socket).empty());
+
+    auto notification = std::make_shared<std::promise<manager::LogEntry>>();
+    auto entry = notification->get_future();
+    auto id = logs->subscribe([notification](const manager::LogEntry& log) {
+        notification->set_value(log);
+    });
+    socket.write(asio::buffer(std::string(R"({"level":123})")));
+    REQUIRE(entry.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    logs->unsubscribe(id);
+    auto error = entry.get();
+    REQUIRE(error.level == "error");
+    REQUIRE(error.message.find("type_error") != std::string::npos);
 }
 
 TEST_CASE_METHOD(Fixture, "WebSockets send status updates and filtered live logs") {
