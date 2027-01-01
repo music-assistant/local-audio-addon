@@ -257,10 +257,25 @@ TEST_CASE_METHOD(Sinks, "Editing an imported remap preserves explicit remix") {
     REQUIRE(list()["sinks"].front()["remix"] == true);
 }
 
+TEST_CASE_METHOD(Sinks, "Legacy imports cannot strand active combine or remap dependents") {
+    auto original = "load-module module-remap-sink sink_name=desk master=" + master +
+        " master_channel_map=rear-left\nload-module module-combine-sink sink_name=all slaves=desk," +
+        usb + "\nload-module module-remap-sink sink_name=left master=all master_channel_map=front-left\n";
+    std::ofstream(legacy) << original;
+    REQUIRE(post("import", {{"names", {"desk"}}}).status == 400);
+    REQUIRE(post("import", {{"names", {"desk", "all"}}}).status == 400);
+    REQUIRE(hardware.args.empty());
+    REQUIRE_FALSE(fs::exists(dir / "custom-sinks.yaml"));
+    REQUIRE(read_file(legacy) == original);
+    REQUIRE(post("import", {{"names", {"all", "left", "desk"}}}).status == 200);
+    REQUIRE(list()["sinks"].size() == 3);
+    REQUIRE(DefaultPa(legacy).sinks.empty());
+}
+
 TEST_CASE_METHOD(Sinks, "Legacy import comments only selected physical lines after saving YAML") {
     auto original = "load-module module-remap-sink sink_name=desk master=" + master + " \\\n"
         "  master_channel_map=rear-left channel_map=mono remix=yes sink_properties=\"device.description='My Desk'\"\n"
-        "# untouched\nload-module module-combine-sink sink_name=all slaves=desk," + usb + "\n";
+        "# untouched\nload-module module-combine-sink sink_name=all slaves=" + master + "," + usb + "\n";
     std::ofstream(legacy) << original;
     auto scan = [&] { return api.request("GET", "/api/sinks/import/scan", "").body["sinks"]; };
     REQUIRE(scan().size() == 2);
