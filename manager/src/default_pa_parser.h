@@ -1,0 +1,16 @@
+#pragma once
+#include "custom_sinks.h"
+
+namespace manager {
+std::optional<CustomSink> parse_module(const std::string& module, std::string_view args);
+
+class DefaultPa {
+    std::filesystem::path path_;
+    std::string text_;
+    std::map<size_t, std::string> lines_;
+public:
+    Definitions sinks;
+    explicit DefaultPa(const std::filesystem::path& path);
+    bool comment(const std::set<std::string>& selected) const;
+};
+}

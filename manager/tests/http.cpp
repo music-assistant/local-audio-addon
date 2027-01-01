@@ -56,6 +56,38 @@ struct HttpFixture {
 using Fixture = HttpFixture<true>;
 using Standalone = HttpFixture<false>;
 
+TEST_CASE_METHOD(Standalone, "Standalone denies custom sink mutations and legacy scans") {
+    REQUIRE(get("/api/sinks").result_int() == 200);
+    REQUIRE(get("/api/sinks/import/scan").result_int() == 403);
+    for (auto path : {"remap", "combine", "remap-batch", "import", "desk/reload", "desk/test-tone"})
+        REQUIRE(get(std::string("/api/sinks/") + path, false, http::verb::post).result_int() == 403);
+    REQUIRE(get("/api/sinks/desk/volume", false, http::verb::put).result_int() == 403);
+    REQUIRE(get("/api/sinks/desk", false, http::verb::delete_).result_int() == 403);
+}
+
+TEST_CASE_METHOD(Fixture, "Ingress manages live sinks only in Advanced Mode") {
+    auto post = [&](std::string path, std::string body = "") {
+        return get("/api/sinks/" + path, false, http::verb::post, body).result_int();
+    };
+    auto name = json::parse(get("/api/devices").body()).back()["sink"]["name"];
+    auto body = json{{"name", "desk"}, {"master_sink", name}, {"master_channel_map", {"rear-left"}}}.dump();
+    REQUIRE(post("remap", body) == 409);
+    auto dir = std::filesystem::path(data) / "advanced";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "config.yaml") << "{}";
+    REQUIRE(post("remap", body) == 200);
+    REQUIRE(post("desk/test-tone") == 200);
+    REQUIRE(post("desk/reload") == 200);
+    REQUIRE(post("absent/reload") == 404);
+    REQUIRE(get("/api/sinks/desk/volume", false, http::verb::put, R"({"volume":2.5})").result_int() == 400);
+    REQUIRE(get("/api/sinks/desk/volume", false, http::verb::put, R"({"volume":42})").result_int() == 200);
+    auto desk = json::parse(get("/api/sinks").body())["sinks"].front();
+    REQUIRE(desk["loaded"] == true);
+    REQUIRE(desk["live_volume"] == 42);
+    REQUIRE(get("/api/sinks/desk", false, http::verb::delete_).result_int() == 200);
+    REQUIRE(json::parse(get("/api/sinks").body())["sinks"].empty());
+}
+
 TEST_CASE_METHOD(Standalone, "Standalone audio discovery is read-only even with ingress headers") {
     for (auto path : {"/api/devices", "/api/cards"}) {
         auto result = json::parse(get(path).body());

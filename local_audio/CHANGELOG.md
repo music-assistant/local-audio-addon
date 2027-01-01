@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.2
+
+- In Advanced Mode, ingress clients can split multichannel outputs into
+  mono or stereo sinks, combine outputs, and import existing PulseAudio
+  sinks from `default.pa`. The manager restores saved sinks and volumes
+  at startup.
+
 ## 0.4.1
 
 - The manager now lists audio devices and card profiles. Home Assistant

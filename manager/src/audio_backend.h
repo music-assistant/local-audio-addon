@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,7 @@ struct Sink {
     std::vector<std::string> channels;
     unsigned rate{}, volume{};
     bool muted{};
+    uint32_t owner_module = UINT32_MAX;
 };
 struct Source {
     std::string name, description;
@@ -52,9 +54,14 @@ class IAudioBackend {
 public:
     virtual ~IAudioBackend() = default;
     virtual AudioSnapshot snapshot() = 0;
+    virtual std::optional<uint32_t> load_module(const std::string&, const std::string&) = 0;
+    virtual bool unload_module(uint32_t) = 0;
     virtual bool set_card_profile(const std::string& card, const std::string& profile) = 0;
     virtual bool set_sink_mute(const std::string& sink, bool muted) = 0;
     virtual bool set_sink_volume(const std::string& sink, unsigned percent) = 0;
+    virtual bool limit_sink_volume(const std::string& sink, unsigned percent) {
+        return set_sink_volume(sink, percent);
+    }
     virtual bool suspend_sink(const std::string& sink, bool suspended) = 0;
     virtual ToneResult play_test_tone(const Sink& sink, const Tone& tone) = 0;
 };
@@ -64,10 +71,13 @@ std::unique_ptr<IAudioBackend> pulse_backend(boost::asio::thread_pool& worker,
 
 class MockAudioBackend : public IAudioBackend {
     AudioSnapshot data_;
+    uint32_t next_module_ = 1;
     Sink* find(const std::string& name);
 public:
     MockAudioBackend();
     AudioSnapshot snapshot() override { return data_; }
+    std::optional<uint32_t> load_module(const std::string&, const std::string&) override;
+    bool unload_module(uint32_t) override;
     bool set_card_profile(const std::string&, const std::string&) override;
     bool set_sink_mute(const std::string&, bool) override;
     bool set_sink_volume(const std::string&, unsigned) override;

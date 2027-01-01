@@ -55,6 +55,18 @@ Identity identify(const Properties& props, const std::string& fallback) {
     return id;
 }
 
+Identity sink_id(const AudioSnapshot& audio, const Sink& sink) {
+    auto card = std::ranges::find(audio.cards, sink.card, &Card::index);
+    auto props = sink.properties;
+    if (card != audio.cards.end()) props.insert(card->properties.begin(), card->properties.end());
+    auto id = identify(props, sink.name);
+    if (card != audio.cards.end() && std::ranges::count(audio.sinks, sink.card, &Sink::card) > 1) {
+        id.base_key = id.key;
+        id.key += "_" + identify({}, sink.name).key;
+    }
+    return id;
+}
+
 std::map<uint32_t, std::string> card_labels(const std::vector<Card>& cards) {
     std::map<uint32_t, std::string> labels;
     std::map<std::string, unsigned> counts;

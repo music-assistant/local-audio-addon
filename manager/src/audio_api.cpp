@@ -1,6 +1,7 @@
 #include "audio_api.h"
 #include "alsa_capabilities.h"
 #include "atomic_yaml.h"
+#include "default_pa_parser.h"
 #include "log_store.h"
 #include <algorithm>
 
@@ -8,21 +9,11 @@ namespace manager {
 using nlohmann::json;
 
 AudioApi::AudioApi(std::filesystem::path config, std::unique_ptr<IAudioBackend> backend,
-                   bool mock, std::function<void()> changed, std::shared_ptr<LogStore> logs)
-    : config_(std::move(config)), store_(config_.parent_path()), logs_(std::move(logs)), backend_(std::move(backend)),
+                   bool mock, std::function<void()> changed, std::shared_ptr<LogStore> logs,
+                   std::filesystem::path default_pa)
+    : config_(std::move(config)), default_pa_(std::move(default_pa)), store_(config_.parent_path()),
+      logs_(std::move(logs)), backend_(std::move(backend)),
       changed_(std::move(changed)), mock_(mock) {}
-
-static Identity sink_id(const AudioSnapshot& audio, const Sink& sink) {
-    auto card = std::ranges::find(audio.cards, sink.card, &Card::index);
-    auto props = sink.properties;
-    if (card != audio.cards.end()) props.insert(card->properties.begin(), card->properties.end());
-    auto id = identify(props, sink.name);
-    if (card != audio.cards.end() && std::ranges::count(audio.sinks, sink.card, &Sink::card) > 1) {
-        id.base_key = id.key;
-        id.key += "_" + identify({}, sink.name).key;
-    }
-    return id;
-}
 
 AudioResponse AudioApi::list(bool cards) {
     auto audio = backend_->snapshot();
@@ -49,11 +40,11 @@ AudioResponse AudioApi::list(bool cards) {
         }
         return {200, result};
     }
+    auto defs = CustomSinks(config_.parent_path(), *backend_).read(audio);
     for (const auto& sink : audio.sinks) {
         auto id = sink_id(audio, sink);
         auto settings = store_.device(id);
-        auto caps = mock_ ? Capabilities{{44100, 48000, 88200, 96000, 176400, 192000},
-                                         {16, 24, 32}, sink.channels.size(), false} : probe(sink);
+        auto caps = capabilities(sink, audio, defs, mock_);
         result.push_back({{"key", id.key}, {"alias", settings.alias}, {"hidden", settings.hidden},
             {"max_volume", settings.max_volume}, {"bus_type", id.bus_type},
             {"identifiers", id.identifiers}, {"description", sink.description},
@@ -80,7 +71,7 @@ static bool fields(const json& body, std::initializer_list<std::string_view> all
 
 static bool apply_limit(IAudioBackend& backend, const Sink& sink, int card_limit, int output_limit) {
     unsigned limit = std::min(card_limit, output_limit);
-    return sink.volume <= limit || backend.set_sink_volume(sink.name, limit);
+    return sink.volume <= limit || backend.limit_sink_volume(sink.name, limit);
 }
 
 static CardSettings card_settings(const DeviceStore& store, const AudioSnapshot& audio, const Sink& sink) {
@@ -98,6 +89,14 @@ void AudioApi::apply_saved_settings() try {
     if (!audio.available) return;
     const bool startup = boot_mute_pending_;
     boot_mute_pending_ = false;
+    if (startup) {
+        try {
+            CustomSinks(config_.parent_path(), *backend_).restore(audio);
+            audio = backend_->snapshot();
+        } catch (const std::exception& error) {
+            logs_->append({{}, "error", "audio", "manager", error.what()});
+        }
+    }
     for (const auto& sink : audio.sinks) {
         auto card = card_settings(store_, audio, sink);
         auto output = store_.device(sink_id(audio, sink));
@@ -122,6 +121,25 @@ bool AudioApi::apply_card_limit(const AudioSnapshot& audio, uint32_t card, int l
     return ok;
 }
 
+AudioResponse AudioApi::play(const Sink& sink, const json& body) {
+    if (!fields(body, {"channel", "frequency_hz", "duration_ms", "amplitude"})) return {400};
+    Tone tone;
+    tone.channel = body.value("channel", tone.channel);
+    if (body.contains("frequency_hz")) tone.frequency_hz = integer(body.at("frequency_hz"), 20, 20000);
+    if (body.contains("duration_ms")) tone.duration_ms = integer(body.at("duration_ms"), 20, 5000);
+    if (body.contains("amplitude") && !body.at("amplitude").is_number()) return {400};
+    tone.amplitude = body.value("amplitude", tone.amplitude);
+    if (tone.amplitude < 0 || tone.amplitude > 1 ||
+        std::ranges::find(sink.channels, tone.channel) == sink.channels.end()) return {400};
+    auto result = backend_->play_test_tone(sink, tone);
+    if (result == ToneResult::Busy) return {409};
+    if (result == ToneResult::Unavailable) {
+        logs_->append({{}, "error", "audio", "manager", "Failed to start PulseAudio test tone"});
+        return {503};
+    }
+    return {200};
+}
+
 AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_view action,
                                const json& body) {
     auto audio = backend_->snapshot();
@@ -137,24 +155,7 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
             return sink_id(audio, s).key == key;
         });
         if (sink == audio.sinks.end()) return {404};
-        if (action == "test-tone") {
-            if (!fields(body, {"channel", "frequency_hz", "duration_ms", "amplitude"})) return {400};
-            Tone tone;
-            tone.channel = body.value("channel", tone.channel);
-            if (body.contains("frequency_hz")) tone.frequency_hz = integer(body.at("frequency_hz"), 20, 20000);
-            if (body.contains("duration_ms")) tone.duration_ms = integer(body.at("duration_ms"), 20, 5000);
-            if (body.contains("amplitude") && !body.at("amplitude").is_number()) return {400};
-            tone.amplitude = body.value("amplitude", tone.amplitude);
-            if (tone.amplitude < 0 || tone.amplitude > 1 ||
-                std::ranges::find(sink->channels, tone.channel) == sink->channels.end()) return {400};
-            auto result = backend_->play_test_tone(*sink, tone);
-            if (result == ToneResult::Busy) return {409};
-            if (result == ToneResult::Unavailable) {
-                logs_->append({{}, "error", "audio", "manager", "Failed to start PulseAudio test tone"});
-                return {503};
-            }
-            return {200};
-        }
+        if (action == "test-tone") return play(*sink, body);
         if (body.empty() || !fields(body, {"alias", "hidden", "max_volume"})) return {400};
         auto id = sink_id(audio, *sink);
         auto settings = store_.device(id);
@@ -209,8 +210,174 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
     return {200};
 }
 
+static json describe(const CustomSink& def) {
+    json result{{"name", def.name}, {"description", def.description}, {"volume", def.volume},
+                {"type", def.remap() ? "remap" : "combine"}, {"channel_map", def.channels()}};
+    if (def.remap()) {
+        result["master_sink"] = def.master;
+        result["master_channel_map"] = def.master_channels;
+        result["remix"] = def.remix_explicit && def.remix;
+    } else result["slaves"] = def.slaves;
+    return result;
+}
+
+AudioResponse AudioApi::sinks(std::string_view method, std::string_view path, const json& body) {
+    CustomSinks store(config_.parent_path(), *backend_);
+    auto audio = backend_->snapshot();
+    if (!audio.available) return {503};
+    auto before = store.read(audio);
+    if (method == "GET") {
+        auto items = json::array();
+        if (path == "/import/scan") {
+            for (const auto& [name, def] : DefaultPa(default_pa_).sinks) {
+                auto item = describe(def);
+                item["already_present"] = before.contains(name);
+                items.push_back(item);
+            }
+            return {200, {{"sinks", items}}};
+        }
+        if (!path.empty()) return {405};
+        for (const auto& [name, def] : before) {
+            auto item = describe(def);
+            auto sink = live_sink(audio, name);
+            bool loaded = sink && def.owns(*sink);
+            item["loaded"] = loaded;
+            item["module_index"] = loaded ? json(sink->owner_module) : json(nullptr);
+            item["live_volume"] = loaded ? json(sink->volume) : json(nullptr);
+            items.push_back(item);
+        }
+        auto pairs = json::object();
+        for (const auto& sink : audio.sinks)
+            if (sink.card != UINT32_MAX && sink.channels.size() > 2)
+                pairs[sink.name] = available_pairs(sink, before);
+        return {200, {{"sinks", items}, {"available_pairs", pairs}}};
+    }
+    if (path.empty() || path == "/import/scan") return {405};
+    if (!AtomicYaml::advanced(config_)) return {409};
+    auto after = before;
+    std::set<std::string> changed;
+    std::optional<DefaultPa> legacy;
+    if (method == "POST" && (path == "/remap" || path == "/combine")) {
+        CustomSink def;
+        if (path == "/remap") {
+            if (!fields(body, {"name", "description", "volume", "master_sink", "master_channel_map"}))
+                return {400};
+            def.master = body.at("master_sink").get<std::string>();
+            def.master_channels = body.at("master_channel_map").get<Names>();
+            if (def.master.empty() || def.master_channels.size() > 2) return {400};
+            def.name = body.contains("name") ? body.at("name").get<std::string>()
+                                             : remap_name(def, before, audio);
+        } else {
+            if (!fields(body, {"name", "description", "volume", "slaves"})) return {400};
+            def.name = body.at("name").get<std::string>();
+            def.slaves = body.at("slaves").get<Names>();
+        }
+        if (before.contains(def.name)) {
+            const auto& old = before.at(def.name);
+            if (old.remap() != def.remap()) return {409};
+            def.volume = old.volume;
+            def.description = old.description;
+        }
+        def.description = body.value("description", def.description);
+        if (body.contains("volume")) def.volume = integer(body.at("volume"), 0, 100);
+        def.validate();
+        changed.insert(def.name);
+        after[def.name] = def;
+    } else if (method == "POST" && path == "/remap-batch") {
+        if (!fields(body, {"master_sink", "pairs"})) return {400};
+        auto master = live_sink(audio, body.at("master_sink").get<std::string>());
+        auto pairs = body.at("pairs").get<Names>();
+        if (!master || master->card == UINT32_MAX || master->channels.size() <= 2 || pairs.empty()) return {400};
+        for (const auto& key : pairs) {
+            if (!stereo_pairs().contains(key)) return {400};
+            CustomSink def;
+            def.master = master->name;
+            def.master_channels = stereo_pairs().at(key);
+            auto available = available_pairs(*master, after);
+            if (std::ranges::find(available, key) == available.end()) {
+                for (const auto& channel : def.master_channels)
+                    if (std::ranges::find(master->channels, channel) == master->channels.end()) return {400};
+                continue;
+            }
+            def.name = remap_name(def, after, audio);
+            changed.insert(def.name);
+            after[def.name] = def;
+        }
+    } else if (method == "POST" && path == "/import") {
+        if (!fields(body, {"names"})) return {400};
+        auto names = body.at("names").get<Names>();
+        if (names.empty()) return {400};
+        legacy.emplace(default_pa_);
+        for (const auto& name : names) {
+            if (!legacy->sinks.contains(name)) return {400};
+            if (after.contains(name)) continue;
+            auto def = legacy->sinks.at(name);
+            if (auto sink = live_sink(audio, name); sink && def.owns(*sink)) {
+                def.volume = std::min(100u, sink->volume);
+                before[name] = def;
+            }
+            after[name] = def;
+            changed.insert(name);
+        }
+    } else {
+        path.remove_prefix(1);
+        auto split = path.find('/');
+        auto name = std::string(path.substr(0, split));
+        auto action = split == path.npos ? "" : path.substr(split);
+        if (!after.contains(name)) return {404};
+        auto& def = after.at(name);
+        if (method == "POST" && action == "/test-tone") {
+            if (!def.remap()) return {400};
+            auto tone = body;
+            auto channel = body.value("channel", def.channels().front());
+            const auto* current = &def;
+            std::set<std::string> visited;
+            while (visited.insert(current->name).second) {
+                auto channels = current->channels();
+                auto it = std::ranges::find(channels, channel);
+                if (it == channels.end()) return {400};
+                channel = current->master_channels[it - channels.begin()];
+                auto master = live_sink(audio, current->master);
+                if (!master) return {503};
+                auto next = after.find(master->name);
+                if (next == after.end() || !next->second.remap()) {
+                    tone["channel"] = channel;
+                    return play(*master, tone);
+                }
+                current = &next->second;
+            }
+            return {409};
+        }
+        if (method == "PUT" && action == "/volume") {
+            if (body.size() != 1) return {400};
+            auto value = integer(body.at("volume"), 0, 100);
+            if (!store.volume(audio, after, name, value)) return {503};
+            changed_();
+            return {200};
+        }
+        if (method == "DELETE" && action.empty()) after.erase(name);
+        else if (method != "POST" || action != "/reload") return {405};
+        if (!body.empty()) return {400};
+        changed.insert(name);
+    }
+    if (!changed.empty()) {
+        auto status = store.apply(audio, before, std::move(after), changed);
+        if (status != 200) return {status};
+        changed_();
+    }
+    json result{{"names", changed}};
+    if (legacy) result["file_updated"] = legacy->comment(changed);
+    return {200, result};
+}
+
 AudioResponse AudioApi::request(std::string_view method, std::string_view path,
                                 std::string_view body) try {
+    constexpr std::string_view sink_path = "/api/sinks";
+    if (path == sink_path || path.starts_with("/api/sinks/")) {
+        auto data = body.empty() ? json::object() : json::parse(body);
+        if (!data.is_object()) return {400};
+        return sinks(method, path.substr(sink_path.size()), data);
+    }
     constexpr std::string_view card_path = "/api/cards", device_path = "/api/devices";
     bool cards = path.starts_with(card_path);
     if (!cards && !path.starts_with(device_path)) return {404};

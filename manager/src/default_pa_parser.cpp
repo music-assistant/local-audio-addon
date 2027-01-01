@@ -1,0 +1,117 @@
+#include "default_pa_parser.h"
+#include "atomic_yaml.h"
+#include <fstream>
+#include <sstream>
+#include <sys/stat.h>
+
+namespace manager {
+namespace {
+Names split(const std::string& value) {
+    Names parts;
+    std::istringstream input(value);
+    for (std::string part; std::getline(input, part, ',');) parts.push_back(part);
+    if (value.ends_with(',')) parts.emplace_back();
+    return parts;
+}
+
+// Strip one layer of quoting at a time: sink_properties is itself a property list.
+Properties parse_args(std::string_view args) {
+    Properties result;
+    std::string token;
+    char quote = 0;
+    for (size_t i = 0; i <= args.size(); ++i) {
+        char c = i == args.size() ? ' ' : args[i];
+        if (c == '\\' && i + 1 < args.size()) token += args[++i];
+        else if (quote && c == quote) quote = 0;
+        else if (!quote && (c == '\'' || c == '"')) quote = c;
+        else if (!quote && (c == ' ' || c == '\t' || c == '\r')) {
+            if (token.empty()) continue;
+            auto eq = token.find('=');
+            if (!eq || eq == token.npos || !result.emplace(token.substr(0, eq), token.substr(eq + 1)).second)
+                throw std::invalid_argument("Invalid module argument");
+            token.clear();
+        } else if (!quote && token.empty() && c == '#') break;
+        else token += c;
+    }
+    if (quote) throw std::invalid_argument("Unclosed quote");
+    return result;
+}
+
+std::string contents(const std::filesystem::path& path) {
+    std::ifstream input(path);
+    return {std::istreambuf_iterator<char>(input), {}};
+}
+}
+
+std::optional<CustomSink> parse_module(const std::string& module, std::string_view args) try {
+    if (module != "module-remap-sink" && module != "module-combine-sink") return {};
+    auto fields = parse_args(args);
+    CustomSink sink;
+    sink.name = fields["sink_name"];
+    sink.description = parse_args(fields["sink_properties"])["device.description"];
+    if (module == "module-remap-sink") {
+        sink.master = fields["master"];
+        sink.master_channels = split(fields["master_channel_map"]);
+        if (fields.contains("remix")) {
+            auto value = fields["remix"];
+            sink.remix_explicit = true;
+            sink.remix = value == "yes" || value == "true" || value == "1";
+            if (!sink.remix && value != "no" && value != "false" && value != "0") return {};
+        }
+    } else sink.slaves = split(fields["slaves"]);
+    sink.validate();
+    if (fields.contains("channels") && fields["channels"] != std::to_string(sink.channels().size())) return {};
+    if (fields.contains("channel_map") && split(fields["channel_map"]) != sink.channels()) return {};
+    return sink;
+} catch (const std::invalid_argument&) {
+    return {};
+}
+
+DefaultPa::DefaultPa(const std::filesystem::path& path) : path_(path), text_(contents(path)) {
+    std::istringstream file(text_);
+    std::string logical;
+    size_t first = 0, number = 0;
+    for (std::string line; std::getline(file, line);) {
+        ++number;
+        if (line.ends_with('\r')) line.pop_back();
+        if (line.ends_with('\\')) {
+            line.pop_back();
+            logical += line;
+            continue;
+        }
+        std::istringstream command(logical + line);
+        logical.clear();
+        std::string verb, module, args;
+        command >> verb >> module;
+        std::getline(command, args);
+        if (verb == "load-module") {
+            if (auto sink = parse_module(module, args); sink && sinks.emplace(sink->name, *sink).second)
+                for (auto i = first; i < number; ++i) lines_[i] = sink->name;
+        }
+        first = number;
+    }
+}
+
+bool DefaultPa::comment(const std::set<std::string>& selected) const try {
+    struct stat info{};
+    if (selected.empty() || lstat(path_.c_str(), &info) || !S_ISREG(info.st_mode)
+        || !(info.st_mode & 0222) || contents(path_) != text_) return false;
+    auto backup = path_.string() + ".mra-backup";
+    if (!std::filesystem::exists(backup)) std::filesystem::copy_file(path_, backup);
+    std::string updated;
+    size_t number = 0, start = 0;
+    while (start < text_.size()) {
+        auto it = lines_.find(number++);
+        if (it != lines_.end() && selected.contains(it->second)) updated += "# [MRA-IMPORTED] ";
+        auto end = text_.find('\n', start);
+        if (end == text_.npos) end = text_.size();
+        else ++end;
+        updated.append(text_, start, end - start);
+        start = end;
+    }
+    AtomicYaml::write_text(path_, updated, info.st_mode & 0777);
+    return true;
+} catch (const std::system_error&) {
+    return false;
+}
+}
