@@ -90,7 +90,7 @@ void AudioApi::apply_saved_settings() try {
     const bool startup = boot_mute_pending_;
     boot_mute_pending_ = false;
     try {
-        CustomSinks(config_.parent_path(), *backend_).restore(audio);
+        CustomSinks(config_.parent_path(), *backend_).restore(audio, *logs_);
     } catch (const std::exception& error) {
         logs_->append({{}, "error", "audio", "manager", error.what()});
     }

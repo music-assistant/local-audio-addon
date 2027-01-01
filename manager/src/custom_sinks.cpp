@@ -1,5 +1,6 @@
 #include "custom_sinks.h"
 #include "atomic_yaml.h"
+#include "log_store.h"
 #include <algorithm>
 #include <pulse/channelmap.h>
 
@@ -203,13 +204,14 @@ void save(const std::filesystem::path& path, const Definitions& defs) {
     AtomicYaml::write(path, root);
 }
 
-bool ready(const CustomSink& def, const AudioSnapshot& audio) {
-    if (!def.duplicate_slave.empty()) return false;
+std::string restore_problem(const CustomSink& def, const AudioSnapshot& audio) {
+    if (!def.duplicate_slave.empty()) return "duplicate slave " + def.duplicate_slave;
     for (const auto& name : def.dependencies()) {
         auto sink = live_sink(audio, name);
-        if (!sink || !supports(sink->channels, def.master_channels)) return false;
+        if (!sink) return (def.remap() ? "missing master " : "missing slave ") + name;
+        if (!supports(sink->channels, def.master_channels)) return "missing channels on " + name;
     }
-    return true;
+    return {};
 }
 }
 
@@ -252,12 +254,19 @@ bool CustomSinks::load(const CustomSink& def) {
     return false;
 }
 
-void CustomSinks::restore(AudioSnapshot& audio) {
+void CustomSinks::restore(AudioSnapshot& audio, LogStore& logs) {
     auto defs = read(audio);
     for (const auto& name : load_order(defs)) {
         auto& def = defs.at(name);
-        if (live_sink(audio, name)) continue;
-        if (ready(def, audio) && load(def)) audio = backend_.snapshot();
+        auto problem = restore_problem(def, audio);
+        if (auto sink = live_sink(audio, name)) {
+            if (!def.owns(*sink)) problem = "name already in use";
+        } else if (problem.empty()) {
+            if (load(def)) audio = backend_.snapshot();
+            else problem = "failed to load or configure " + def.module();
+        }
+        if (!problem.empty())
+            logs.append({{}, "warn", "audio", "manager", "Cannot restore " + name + ": " + problem});
     }
 }
 

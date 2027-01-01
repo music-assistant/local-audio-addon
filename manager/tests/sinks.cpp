@@ -34,7 +34,8 @@ struct Sinks {
     Backend& hardware = *backend;
     std::string master = hardware.snapshot().sinks.back().name, usb = hardware.snapshot().sinks.front().name;
     int changes = 0;
-    AudioApi api{config, std::move(backend), true, [&] { ++changes; }, std::make_shared<LogStore>(), legacy};
+    std::shared_ptr<LogStore> logs = std::make_shared<LogStore>();
+    AudioApi api{config, std::move(backend), true, [&] { ++changes; }, logs, legacy};
     Sinks() { std::ofstream(config) << "{}"; }
     ~Sinks() { fs::remove_all(dir); }
     AudioResponse post(std::string path, json body = json::object()) {
@@ -144,9 +145,20 @@ TEST_CASE_METHOD(Sinks, "Colliding slave identities leave only the affected comb
     REQUIRE(items[0]["slaves"] == Names{"old_output", master});
     REQUIRE(items[0]["loaded"] == false);
     REQUIRE(items[1]["loaded"] == true);
+    REQUIRE(logs->recent({"warn", "audio", "all: duplicate slave " + master}).size() == 1);
     REQUIRE(api.request("GET", "/api/devices", "").status == 200);
     REQUIRE(api.request("DELETE", "/api/sinks/all", "").status == 200);
     REQUIRE(list()["sinks"].size() == 1);
+}
+
+TEST_CASE_METHOD(Sinks, "Restore warnings identify the missing master and failed module") {
+    std::ofstream(dir / "custom-sinks.yaml")
+        << "desk:\n  master_sink: missing\n  master_channel_map: [front-left]\n"
+        << "room:\n  master_sink: " << master << "\n  master_channel_map: [front-left]\n";
+    hardware.fail_at = 1;
+    api.apply_saved_settings();
+    REQUIRE(logs->recent({"warn", "audio", "desk: missing master missing"}).size() == 1);
+    REQUIRE(logs->recent({"warn", "audio", "room: failed to load"}).size() == 1);
 }
 
 TEST_CASE_METHOD(Sinks, "Audio events restore only missing sinks after restart and late USB arrival") {
@@ -160,6 +172,7 @@ TEST_CASE_METHOD(Sinks, "Audio events restore only missing sinks after restart a
     hardware.args.clear();
     api.apply_saved_settings();
     REQUIRE(hardware.args.size() == 1);
+    REQUIRE(logs->recent({"warn", "audio", "all: missing slave " + usb}).size() == 1);
     REQUIRE(hardware.args.front().starts_with("sink_name=desk "));
     REQUIRE(hardware.set_sink_volume("desk", 23));
     REQUIRE(hardware.set_card_profile(audio.cards.front().name, "output:analog-stereo"));

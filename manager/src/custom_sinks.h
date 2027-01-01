@@ -38,7 +38,7 @@ public:
     CustomSinks(const std::filesystem::path& dir, IAudioBackend& backend)
         : path_(dir / "custom-sinks.yaml"), backend_(backend) {}
     Definitions read(const AudioSnapshot&) const;
-    void restore(AudioSnapshot&);
+    void restore(AudioSnapshot&, LogStore&);
     unsigned apply(const AudioSnapshot&, const Definitions& before, Definitions after,
                    std::set<std::string> changed);
     bool volume(const AudioSnapshot&, Definitions&, const std::string&, int);
