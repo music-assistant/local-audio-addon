@@ -117,6 +117,8 @@ class Stream : public std::enable_shared_from_this<Stream> {
     }
 
 public:
+    void devices_changed() { send({{"type", "devices_changed"}}); }
+
     Stream(beast::tcp_stream socket, HttpServer& server, std::shared_ptr<LogStore> logs)
         : socket_(std::move(socket)), server_(server), logs_(std::move(logs)) {}
     ~Stream() {
@@ -125,11 +127,14 @@ public:
     }
 
     asio::awaitable<void> run(const http::request<http::string_body>& request, bool status,
-                              const std::shared_ptr<ProcessSupervisor>& supervisor) {
+                              const std::shared_ptr<ProcessSupervisor>& supervisor,
+                              std::vector<std::weak_ptr<Stream>>& viewers) {
         socket_.set_option(ws::stream_base::timeout::suggested(beast::role_type::server));
         socket_.read_message_max(4096);
         co_await socket_.async_accept(request, use_awaitable);
         if (status) {
+            std::erase_if(viewers, [](auto& viewer) { return viewer.expired(); });
+            viewers.push_back(weak_from_this());
             if (supervisor) {
                 viewer_ = supervisor;
                 supervisor->status_client(true);
@@ -163,7 +168,34 @@ HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr
                        std::shared_ptr<ProcessSupervisor> supervisor)
     : config_(std::move(config)), logs_(std::move(logs)), supervisor_(std::move(supervisor)),
       acceptor_(io, {asio::ip::make_address(config_.host), config_.port}) {
+    auto notify = [&io, viewers = viewers_] {
+        asio::post(io, [viewers] {
+            for (auto& viewer : *viewers)
+                if (auto stream = viewer.lock()) stream->devices_changed();
+        });
+    };
+    // Queue initialization before accepting requests: even the initial connection can block.
+    asio::post(audio_worker_, [this, notify] {
+        auto hardware_changed = [this, notify] {
+            audio_->apply_saved_settings();
+            notify();
+        };
+        auto backend = config_.mock_hardware ? std::make_unique<MockAudioBackend>()
+                                             : pulse_backend(audio_worker_, logs_, hardware_changed);
+        audio_.emplace(config_.config(), std::move(backend), config_.mock_hardware, notify, logs_);
+        audio_->apply_saved_settings();
+    });
     accept();
+}
+
+HttpServer::~HttpServer() {
+    audio_worker_.stop();
+    audio_worker_.join();
+}
+
+asio::awaitable<AudioResponse> HttpServer::audio_request(std::string_view method,
+                                                        std::string path, std::string_view body) {
+    co_return audio_->request(method, path, body);
 }
 
 static void report_session_error(LogStore& logs, std::exception_ptr error) {
@@ -212,12 +244,25 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
         std::string_view target(request.target());
         auto split = target.find('?');
         auto path = target.substr(0, split);
-        if (forbidden) response.result(http::status::forbidden);
-        else if (request.method() != http::verb::get) response.result(http::status::method_not_allowed);
+        auto method = request.method();
+        bool mutation = method == http::verb::put || method == http::verb::post ||
+                        method == http::verb::delete_ || method == http::verb::patch;
+        if (forbidden || (mutation && !config_.ingress_only)) response.result(http::status::forbidden);
+        else if (path == "/api/devices" || path.starts_with("/api/devices/") ||
+                 path == "/api/cards" || path.starts_with("/api/cards/")) {
+            try {
+                auto result = co_await asio::co_spawn(audio_worker_,
+                    audio_request(request.method_string(), decode(path), request.body()), use_awaitable);
+                response.result(result.status);
+                response.body() = result.body.dump(-1, ' ', false, json::error_handler_t::replace);
+            } catch (const std::invalid_argument&) {
+                response.result(http::status::bad_request);
+            }
+        } else if (request.method() != http::verb::get) response.result(http::status::method_not_allowed);
         else if (ws::is_upgrade(request) && (path == "/ws/status" || path == "/ws/logs")) {
             stream.expires_never();
             auto session = std::make_shared<Stream>(std::move(stream), *this, logs_);
-            co_await session->run(request, path == "/ws/status", supervisor_);
+            co_await session->run(request, path == "/ws/status", supervisor_, *viewers_);
             co_return;
         } else if (path == "/api/health" || path == "/api/health/live" || path == "/api/health/ready")
             response.body() = R"({"status":"ok"})";
