@@ -82,6 +82,26 @@ profile local_audio flags=(attach_disconnected,mediate_deleted) {
   /usr/bin/dbus-daemon cx,
   /usr/sbin/avahi-daemon cx,
   /usr/bin/sendspin-cli cx,
+  /usr/bin/local-audio-manager cx,
+
+  profile /usr/bin/local-audio-manager flags=(attach_disconnected,mediate_deleted) {
+    #include <abstractions/base>
+    #include <abstractions/nameservice>
+
+    signal (receive) set=(kill,term,int,hup,cont,usr1,usr2),
+    /usr/bin/local-audio-manager mr,
+    /data/** rw,
+    /run/sendspin-cli/** rwk,
+    /run/audio/** rw,
+    /etc/pulse/** r,
+    @{PROC}/self/statm r,
+    network inet stream,
+    network inet dgram,
+    network inet6 stream,
+    network inet6 dgram,
+    network unix stream,
+    network unix dgram,
+  }
 
   # The system bus that avahi-daemon is reached over. Dropping to the
   # `messagebus` user is the only reason it needs a capability at all.
