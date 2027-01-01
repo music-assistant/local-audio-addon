@@ -172,10 +172,24 @@ HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr
         for (auto& viewer : *viewers)
             if (auto stream = viewer.lock()) stream->devices_changed();
     };
-    auto backend = config_.mock_hardware ? std::make_unique<MockAudioBackend>()
-                                         : pulse_backend(io, logs_, changed);
-    audio_.emplace(config_.config().parent_path(), std::move(backend), config_.mock_hardware, changed, logs_);
+    // Queue initialization before accepting requests: even the initial connection can block.
+    asio::post(audio_worker_, [this, &io, changed] {
+        auto backend = config_.mock_hardware ? std::make_unique<MockAudioBackend>()
+                                             : pulse_backend(io, logs_, changed);
+        audio_.emplace(config_.config().parent_path(), std::move(backend), config_.mock_hardware,
+                       [&io, changed] { asio::post(io, changed); }, logs_);
+    });
     accept();
+}
+
+HttpServer::~HttpServer() {
+    audio_worker_.stop();
+    audio_worker_.join();
+}
+
+asio::awaitable<AudioResponse> HttpServer::audio_request(std::string_view method,
+                                                        std::string path, std::string_view body) {
+    co_return audio_->request(method, path, body);
 }
 
 static void report_session_error(LogStore& logs, std::exception_ptr error) {
@@ -231,7 +245,8 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
         else if (path == "/api/devices" || path.starts_with("/api/devices/") ||
                  path == "/api/cards" || path.starts_with("/api/cards/")) {
             try {
-                auto result = audio_->request(request.method_string(), decode(path), request.body());
+                auto result = co_await asio::co_spawn(audio_worker_,
+                    audio_request(request.method_string(), decode(path), request.body()), use_awaitable);
                 response.result(result.status);
                 response.body() = result.body.dump(-1, ' ', false, json::error_handler_t::replace);
             } catch (const std::invalid_argument&) {
