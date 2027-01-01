@@ -124,6 +124,11 @@ it('renders hardware and now playing, deferring only the dragged volume', async 
   slider.vm.$emit('end')
   await nextTick()
   expect(slider.props('value')).toBe(0)
+  const thumb = slider.get('[role=slider]')
+  await thumb.trigger('keydown', { key: 'ArrowRight' })
+  expect(slider.props('value')).toBe(1)
+  await thumb.trigger('keyup', { key: 'ArrowRight' })
+  expect(slider.props('value')).toBe(0)
 })
 
 it('merges overlapping logs and freezes the visible list while paused', async () => {
