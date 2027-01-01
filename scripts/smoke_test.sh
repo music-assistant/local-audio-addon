@@ -1046,10 +1046,9 @@ assert_manager() {
     "${curl[@]}" -f "$url/status" | docker exec -i "$container" jq -e '.mode == "basic"' >/dev/null ||
         fail 'manager did not report basic mode'
     if [ "$MODE" = addon ]; then
-        code=$("${curl[@]}" -o /dev/null -w '%{http_code}' \
-            "http://$(container_address_of "$container"):$port/api/status")
+        code=$("${curl[@]}" --interface 127.0.0.2 -o /dev/null -w '%{http_code}' "$url/status")
         [ "$code" = 403 ] || fail "expected 403 from outside ingress, got $code"
-        pass 'the manager accepts loopback but rejects the Docker bridge address'
+        pass 'the manager accepts 127.0.0.1 but rejects a different source address'
     fi
 
     # Allow the manager's idle (five-second) poll to catch up with control.sock.
@@ -1978,7 +1977,13 @@ wait_for_endpoint_to_close() {
 
 # The container's own address on its Docker network: an interface the endpoint must stay off.
 container_address_of() {
-    docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"
+    local address
+    address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1")
+    # Rootless Podman can provide a network interface without a bridge entry.
+    if [ -z "$address" ]; then
+        address=$(docker exec "$1" hostname -I | awk '{ print $1 }')
+    fi
+    printf '%s\n' "$address"
 }
 
 # On Home Assistant OS the endpoint binds the hassio bridge, 172.30.32.1. No container here has

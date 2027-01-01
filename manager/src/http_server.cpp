@@ -93,7 +93,7 @@ class Stream : public std::enable_shared_from_this<Stream> {
             beast::get_lowest_layer(socket_).close();
             return;
         }
-        pending_.push_back(value.dump());
+        pending_.push_back(value.dump(-1, ' ', false, json::error_handler_t::replace));
         if (pending_.size() == 1) write();
     }
 
@@ -107,7 +107,9 @@ class Stream : public std::enable_shared_from_this<Stream> {
     }
 
     void snapshot() {
-        send(server_.status());
+        auto status = server_.status();
+        if (auto supervisor = viewer_.lock()) status["players"] = supervisor->players();
+        send(status);
         timer_.expires_after(1s);
         timer_.async_wait([weak = weak_from_this()](beast::error_code ec) {
             if (auto self = weak.lock(); self && !ec) self->snapshot();
@@ -238,12 +240,14 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
             response.body() = R"({"status":"ok"})";
         else if (path == "/api/status") response.body() = status().dump();
         else if (path == "/api/players")
-            response.body() = (supervisor_ ? supervisor_->players() : json::array()).dump();
+            response.body() = (supervisor_ ? supervisor_->players() : json::array())
+                                  .dump(-1, ' ', false, json::error_handler_t::replace);
         else if (path == "/api/startup") response.body() = R"(["configuration","listening"])";
         else if (path == "/api/logs") {
             try {
                 auto query = split == target.npos ? std::string_view{} : target.substr(split + 1);
-                response.body() = json(logs_->recent(parse_query(query))).dump();
+                response.body() = json(logs_->recent(parse_query(query)))
+                                      .dump(-1, ' ', false, json::error_handler_t::replace);
             } catch (const std::invalid_argument&) {
                 response.result(http::status::bad_request);
             }

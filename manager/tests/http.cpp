@@ -160,7 +160,9 @@ TEST_CASE_METHOD(Fixture, "WebSockets send status updates and filtered live logs
     socket.next_layer().connect(endpoint);
     SECTION("status") {
         socket.handshake("localhost", "/ws/status");
-        REQUIRE(read_message(socket)["mode"] == "basic");
+        auto status = read_message(socket);
+        REQUIRE(status["mode"] == "basic");
+        REQUIRE(status["players"].is_array());
         REQUIRE(read_message(socket)["uptime_seconds"] >= 1);
     }
     SECTION("logs") {
