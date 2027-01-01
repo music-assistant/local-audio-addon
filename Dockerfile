@@ -93,7 +93,8 @@ RUN core_tag="$(sed -n 's/^set(SENDSPIN_GIT_TAG "\([^"]*\)".*/\1/p' CMakeLists.t
 FROM ${BUILD_FROM} AS manager-build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        build-essential cmake libboost-dev libyaml-cpp-dev nlohmann-json3-dev zlib1g-dev \
+        build-essential cmake libboost-dev libpulse-dev pkg-config \
+        libyaml-cpp-dev nlohmann-json3-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY manager/ /manager/
 RUN cmake -S /manager -B /build -DCMAKE_BUILD_TYPE=Release \

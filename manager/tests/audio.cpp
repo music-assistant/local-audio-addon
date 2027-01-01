@@ -1,0 +1,126 @@
+#include "alsa_capabilities.h"
+#include "device_store.h"
+#include <catch2/catch_test_macros.hpp>
+#include <fstream>
+#include <unistd.h>
+
+using namespace manager;
+namespace fs = std::filesystem;
+
+namespace {
+struct Directory {
+    char path[32] = "/tmp/manager-audio-XXXXXX";
+    fs::path dir = mkdtemp(path);
+    ~Directory() { fs::remove_all(dir); }
+};
+}
+
+TEST_CASE_METHOD(Directory, "Stable hardware priority and legacy migration on write") {
+    Properties props;
+    auto id = [&] { return identify(props, "default"); };
+    REQUIRE(id().key == "sink_default");
+    props = {{"device.vendor.id","1234"}, {"device.product.id","abcd"},
+             {"alsa.long_card_name","USB DAC"}};
+    REQUIRE(id().key == "vidpid_1234:abcd_USB_DAC");
+    props["device.serial"] = "unique";
+    REQUIRE(id().key == "serial_unique");
+    DeviceStore store(dir);
+    store.save_device(id(), {"Desk", "old", true, 42});
+    store.save_card(id(), {"card", "off", "muted"});
+    props["device.bus_path"] = "usb-2";
+    REQUIRE(id().key == "path_usb-2");
+    REQUIRE(store.device(id()).hidden);
+    store.save_device(id(), store.device(id()));
+    store.save_card(id(), store.card(id()));
+    DeviceStore reopened(dir);
+    REQUIRE(reopened.device(id()).alias == "Desk");
+    REQUIRE(reopened.device(id()).max_volume == 42);
+    REQUIRE(reopened.card(id()).boot_muted == "muted");
+    props.erase("device.bus_path");
+    REQUIRE(reopened.device(id()).alias.empty());
+    REQUIRE(reopened.card(id()).profile_name.empty());
+}
+
+TEST_CASE("Duplicate labels, Bluetooth metadata and mock hardware controls") {
+    MockAudioBackend backend;
+    auto audio = backend.snapshot();
+    auto& card = audio.cards.at(1);
+    REQUIRE(card_labels(audio.cards).at(1) == "Creative X-Fi 7.1");
+    card.properties["device.description"] = "Topping E30 II";
+    REQUIRE(card_labels(audio.cards).at(0) == "Topping E30 II (card 0)");
+    auto bt = identify({{"api.bluez5.codec","aac"}}, "bluez_output.AA_BB_CC_DD_EE_FF.1");
+    REQUIRE(bt.bus_type == "bluetooth");
+    REQUIRE(bt.identifiers.at("mac") == "AA:BB:CC:DD:EE:FF");
+    REQUIRE(bt.identifiers.at("codec") == "aac");
+    REQUIRE_FALSE(audio.sources.at(0).monitor);
+    REQUIRE_FALSE(backend.set_card_profile(card.name, "no"));
+    REQUIRE(backend.set_card_profile(card.name, "off"));
+    REQUIRE(backend.snapshot().sinks.size() == 1);
+    REQUIRE(backend.set_card_profile(card.name, "output:analog-surround-51"));
+    auto sink = backend.snapshot().sinks.back();
+    REQUIRE(sink.channels.size() == 6);
+    REQUIRE(backend.set_sink_volume(sink.name, 31));
+    REQUIRE(backend.set_sink_mute(sink.name, true));
+    REQUIRE(backend.snapshot().sinks.back().volume == 31);
+    REQUIRE(backend.snapshot().sinks.back().muted);
+    REQUIRE(backend.play_test_tone(sink, {"rear-right"}));
+    REQUIRE_FALSE(backend.play_test_tone(sink, {"side-right"}));
+}
+
+TEST_CASE_METHOD(Directory, "DAC probing prefers host USB playback, then local HDA and negotiated spec") {
+    auto sink = MockAudioBackend().snapshot().sinks.back();
+    auto read = [&] { return probe(sink, dir / "host", dir); };
+    REQUIRE(read().inferred);
+    REQUIRE(read().channels == 8);
+    REQUIRE(read().rates == std::set<unsigned>{48000});
+    REQUIRE(read().bit_depths == std::set<unsigned>{32});
+    fs::create_directory(dir / "card1");
+    std::ofstream(dir / "card1/codec#0") << " rates [0x6]: 44100 48000\n bits [0x2]: 16 24\n";
+    REQUIRE_FALSE(read().inferred);
+    REQUIRE(read().rates == std::set<unsigned>{44100,48000});
+    REQUIRE(read().bit_depths == std::set<unsigned>{16,24});
+    REQUIRE(read().channels == 8);
+    fs::create_directories(dir / "host/card1");
+    std::ofstream(dir / "host/card1/stream0") << "Playback:\n Format: S16_LE\n Format: S24_3LE\n"
+        " Format: FLOAT_LE\n Rates: 44100, 192000\nCapture:\n Rates: 8000\n";
+    sink.channels.resize(6);
+    REQUIRE(read().channels == 6);
+    REQUIRE(read().rates == std::set<unsigned>{44100,192000});
+    REQUIRE(read().bit_depths == std::set<unsigned>{16,24,32});
+}
+
+TEST_CASE("Tone samples have silent endpoints and bounded duration and gain") {
+    auto pcm = tone_pcm({});
+    REQUIRE(pcm.size() == 66150);
+    REQUIRE(pcm.front() == 0);
+    REQUIRE(pcm.back() == 0);
+    REQUIRE(std::abs(pcm[11]) < 400);
+    REQUIRE(std::abs(pcm[452]) > 12000);
+    REQUIRE(std::abs(pcm[pcm.size()-12]) < 400);
+    REQUIRE_THROWS_AS(tone_pcm({"front-left", 0}), std::invalid_argument);
+    REQUIRE_THROWS_AS(tone_pcm({"front-left", 1000, -1}), std::invalid_argument);
+    REQUIRE_THROWS_AS(tone_pcm({"front-left", 1000, 100, 1.1}), std::invalid_argument);
+}
+
+TEST_CASE("Reset skips suspended, virtual and PipeWire sinks and retries resume") {
+    struct Backend : MockAudioBackend {
+        std::vector<bool> calls;
+        AudioSnapshot snapshot() override {
+            auto audio = MockAudioBackend::snapshot();
+            audio.sinks[1].state = "SUSPENDED";
+            for (auto driver : {"PipeWire", "module-null-sink.c"}) {
+                Sink sink;
+                sink.driver = driver;
+                audio.sinks.push_back(sink);
+            }
+            return audio;
+        }
+        bool suspend_sink(const std::string& name, bool suspend) override {
+            calls.push_back(suspend);
+            return calls.size() != 2 && MockAudioBackend::suspend_sink(name, suspend);
+        }
+    } backend;
+    REQUIRE(apply_sink_reset(backend));
+    REQUIRE(backend.calls == std::vector<bool>{true, false, false});
+    REQUIRE(backend.snapshot().sinks.front().state == "IDLE");
+}
