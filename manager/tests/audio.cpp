@@ -225,7 +225,12 @@ TEST_CASE_METHOD(Directory, "DAC probing prefers host USB playback, then local H
     REQUIRE(read().rates == std::set<unsigned>{48000});
     REQUIRE(read().bit_depths == std::set<unsigned>{32});
     fs::create_directory(dir / "card1");
-    std::ofstream(dir / "card1/codec#0") << " rates [0x6]: 44100 48000\n bits [0x2]: 16 24\n";
+    std::ofstream(dir / "card1/codec#2")
+        << "Default PCM:\n rates [0xff]: 96000\n bits [0xf]: 32\n"
+           "Node 0x02 [Audio Output] wcaps 0x41d:\n"
+           " rates [0x6]: 44100 48000\n bits [0x2]: 16 24\n"
+           "Node 0x08 [Audio Input] wcaps 0x10051b:\n"
+           " rates [0xff]: 8000 192000\n bits [0xf]: 8 32\n";
     REQUIRE_FALSE(read().inferred);
     REQUIRE(read().rates == std::set<unsigned>{44100,48000});
     REQUIRE(read().bit_depths == std::set<unsigned>{16,24});
@@ -237,6 +242,38 @@ TEST_CASE_METHOD(Directory, "DAC probing prefers host USB playback, then local H
     REQUIRE(read().channels == 6);
     REQUIRE(read().rates == std::set<unsigned>{44100,192000});
     REQUIRE(read().bit_depths == std::set<unsigned>{16,24,32});
+}
+
+TEST_CASE_METHOD(Directory, "HDA requires a unique playback PCM match on multi-codec cards") {
+    auto sink = MockAudioBackend().snapshot().sinks.back();
+    auto read = [&] { return probe(sink, dir / "host", dir); };
+    fs::create_directory(dir / "card1");
+    std::ofstream(dir / "card1/codec#0")
+        << "Node 0x02 [Audio Output]\n Device: name=\"Analog\", type=\"Audio\", device=0\n"
+           " rates [0x1]: 44100\n bits [0x1]: 16\n"
+           "Node 0x08 [Audio Input]\n Device: name=\"Mic\", type=\"Audio\", device=3\n"
+           " rates [0x1]: 8000\n bits [0x1]: 8\n";
+    std::ofstream(dir / "card1/codec#3")
+        << "Node 0x02 [Audio Output]\n rates [0x1]: 192000\n bits [0x1]: 24\n"
+           "Node 0x05 [Pin Complex]\n Control: name=\"HDMI/DP,pcm=3 Jack\", index=0, device=0\n";
+    REQUIRE(read().inferred);
+    REQUIRE(read().rates == std::set<unsigned>{48000});
+    REQUIRE(read().bit_depths == std::set<unsigned>{32});
+    sink.properties["alsa.device"] = "3";
+    REQUIRE_FALSE(read().inferred);
+    REQUIRE(read().rates == std::set<unsigned>{192000});
+    REQUIRE(read().bit_depths == std::set<unsigned>{24});
+    sink.properties["alsa.device"] = "0";
+    REQUIRE_FALSE(read().inferred);
+    REQUIRE(read().rates == std::set<unsigned>{44100});
+    sink.properties["alsa.device"] = "1";
+    REQUIRE(read().inferred);
+    std::ofstream(dir / "card1/codec#1")
+        << "Node 0x02 [Audio Output]\n Device: name=\"Other\", type=\"Audio\", device=3\n"
+           " rates [0x1]: 96000\n bits [0x1]: 16\n";
+    sink.properties["alsa.device"] = "3";
+    REQUIRE(read().inferred);
+    REQUIRE(read().rates == std::set<unsigned>{48000});
 }
 
 TEST_CASE("Tone samples have silent endpoints and bounded duration and gain") {

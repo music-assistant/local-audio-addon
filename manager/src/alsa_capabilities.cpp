@@ -31,6 +31,56 @@ static void depths(std::string_view text, std::set<unsigned>& bits) {
     }
 }
 
+static bool pcm_matches(std::string_view line, std::string_view device, bool output) {
+    if (device.empty() || line.find("Capture") != line.npos) return false;
+    // HDA lists PCM devices on Device lines and in HDMI/DP jack names.
+    // The device= field on Control lines is a control index, not a PCM.
+    auto first = line.find_first_not_of(" \t");
+    if (first == line.npos) return false;
+    line.remove_prefix(first);
+    std::string_view field;
+    if (output && line.starts_with("Device:")) field = "device=";
+    else if (line.find("HDMI/DP,pcm=") != line.npos) field = "pcm=";
+    else return false;
+    auto pos = line.find(field);
+    if (pos == line.npos) return false;
+    line.remove_prefix(pos + field.size());
+    return line.substr(0, line.find_first_not_of("0123456789")) == device;
+}
+
+static void probe_hda(const std::filesystem::path& dir, const Sink& sink, Capabilities& result) {
+    auto pcm = sink.properties.find("alsa.device");
+    std::string_view device;
+    if (pcm != sink.properties.end()) device = pcm->second;
+    std::error_code ec;
+    unsigned codecs = 0, matches = 0;
+    Capabilities selected{};
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        auto name = it->path().filename().string();
+        if (!name.starts_with("codec#") || name.size() == 6 ||
+            name.find_first_not_of("0123456789", 6) != name.npos) continue;
+        ++codecs;
+        std::ifstream file(it->path());
+        Capabilities playback{};
+        bool output = false, matched = false;
+        std::string line;
+        while (std::getline(file, line)) {
+            if (line.starts_with("Node ")) output = line.find("[Audio Output]") != line.npos;
+            if (pcm_matches(line, device, output)) matched = true;
+            if (!output) continue;
+            auto pos = line.find(']');
+            if (pos == line.npos) continue;
+            if (line.find("rates [") != line.npos) numbers(line.substr(pos + 1), playback.rates);
+            if (line.find("bits [") != line.npos) numbers(line.substr(pos + 1), playback.bit_depths);
+        }
+        if (matched) ++matches;
+        if (matched || codecs == 1) selected = std::move(playback);
+    }
+    if (ec || (codecs != 1 && matches != 1)) return;
+    result.rates = std::move(selected.rates);
+    result.bit_depths = std::move(selected.bit_depths);
+}
+
 Capabilities probe(const Sink& sink, const std::filesystem::path& host,
                    const std::filesystem::path& local) {
     Capabilities result{{}, {}, sink.channels.size(), false};
@@ -40,7 +90,7 @@ Capabilities probe(const Sink& sink, const std::filesystem::path& host,
         auto card = "card" + id->second;
         std::error_code ec;
         auto dir = std::filesystem::is_directory(host / card, ec) ? host / card : local / card;
-        std::ifstream usb(dir / "stream0"), hda(dir / "codec#0");
+        std::ifstream usb(dir / "stream0");
         std::string line;
         while (std::getline(usb, line)) {
             if (line.starts_with("Capture:")) break;
@@ -49,12 +99,7 @@ Capabilities probe(const Sink& sink, const std::filesystem::path& host,
             if (auto pos = line.find("Format:"); pos != line.npos)
                 depths(line.substr(pos + 7), result.bit_depths);
         }
-        while (std::getline(hda, line)) {
-            auto pos = line.find(']');
-            if (pos == line.npos) continue;
-            if (line.find("rates [") != line.npos) numbers(line.substr(pos + 1), result.rates);
-            if (line.find("bits [") != line.npos) numbers(line.substr(pos + 1), result.bit_depths);
-        }
+        if (!usb.is_open()) probe_hda(dir, sink, result);
     }
     result.inferred = result.rates.empty() || result.bit_depths.empty();
     if (result.rates.empty() && sink.rate) result.rates.insert(sink.rate);
