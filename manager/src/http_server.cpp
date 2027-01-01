@@ -1,0 +1,235 @@
+#include "http_server.h"
+#include "atomic_yaml.h"
+#include "embedded_assets.h"
+#include <boost/asio/co_spawn.hpp>
+#include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
+#include <boost/beast/websocket.hpp>
+#include <charconv>
+#include <exception>
+#include <fstream>
+#include <unistd.h>
+
+namespace manager {
+namespace asio = boost::asio;
+namespace beast = boost::beast;
+namespace http = beast::http;
+namespace ws = beast::websocket;
+using asio::ip::tcp;
+using asio::use_awaitable;
+using nlohmann::json;
+using namespace std::chrono_literals;
+
+bool IngressGuard::allows(const asio::ip::address& peer) {
+    if (peer.is_v6() && peer.to_v6().is_v4_mapped())
+        return allows(asio::ip::make_address_v4(asio::ip::v4_mapped, peer.to_v6()));
+    return peer == asio::ip::address_v4::loopback() || peer == asio::ip::address_v6::loopback()
+        || peer == asio::ip::make_address_v4("172.30.32.2");
+}
+
+json HttpServer::status() const {
+    uint64_t total{}, resident{};
+    std::ifstream("/proc/self/statm") >> total >> resident;
+    auto uptime = std::chrono::steady_clock::now() - started_;
+    return {{"version", MANAGER_VERSION},
+            {"mode", AtomicYaml::advanced(config_.config()) ? "advanced" : "basic"},
+            {"uptime_seconds", uptime / 1s}, {"rss_bytes", resident * sysconf(_SC_PAGESIZE)},
+            {"mock_hardware", config_.mock_hardware}};
+}
+
+static std::string decode(std::string_view value) {
+    std::string result;
+    for (size_t i = 0; i < value.size(); ++i) {
+        if (value[i] == '%') {
+            unsigned byte{};
+            auto start = value.data() + i + 1;
+            if (value.size() - i < 3 || std::from_chars(start, start + 2, byte, 16).ptr != start + 2)
+                throw std::invalid_argument("Bad escape");
+            result += static_cast<char>(byte);
+            i += 2;
+        } else result += value[i] == '+' ? ' ' : value[i];
+    }
+    return result;
+}
+
+static LogFilter parse_query(std::string_view query) {
+    LogFilter filter;
+    while (!query.empty()) {
+        auto next = query.find('&');
+        auto pair = query.substr(0, next);
+        auto eq = pair.find('=');
+        if (eq == pair.npos) throw std::invalid_argument("Missing value");
+        auto key = pair.substr(0, eq);
+        auto value = decode(pair.substr(eq + 1));
+        if (key == "level") filter.level = value;
+        if (key == "category") filter.category = value;
+        if (key == "search") filter.search = value;
+        if (key == "limit") {
+            auto end = value.data() + value.size();
+            auto parsed = std::from_chars(value.data(), end, filter.limit);
+            if (parsed.ec != std::errc{} || parsed.ptr != end)
+                throw std::invalid_argument("Bad limit");
+        }
+        if (next == query.npos) break;
+        query.remove_prefix(next + 1);
+    }
+    return filter;
+}
+
+class Stream : public std::enable_shared_from_this<Stream> {
+    ws::stream<beast::tcp_stream> socket_;
+    asio::steady_timer timer_{socket_.get_executor()};
+    HttpServer& server_;
+    std::shared_ptr<LogStore> logs_;
+    size_t subscription_{};
+    LogFilter filter_;
+    std::deque<std::string> pending_;
+
+    void send(const json& value) {
+        if (pending_.size() >= 64) {
+            beast::get_lowest_layer(socket_).close();
+            return;
+        }
+        pending_.push_back(value.dump());
+        if (pending_.size() == 1) write();
+    }
+
+    void write() {
+        socket_.async_write(asio::buffer(pending_.front()),
+            [self = shared_from_this()](beast::error_code ec, size_t) {
+                if (ec) return;
+                self->pending_.pop_front();
+                if (!self->pending_.empty()) self->write();
+            });
+    }
+
+    void snapshot() {
+        send(server_.status());
+        timer_.expires_after(1s);
+        timer_.async_wait([weak = weak_from_this()](beast::error_code ec) {
+            if (auto self = weak.lock(); self && !ec) self->snapshot();
+        });
+    }
+
+public:
+    Stream(beast::tcp_stream socket, HttpServer& server, std::shared_ptr<LogStore> logs)
+        : socket_(std::move(socket)), server_(server), logs_(std::move(logs)) {}
+    ~Stream() {
+        if (subscription_) logs_->unsubscribe(subscription_);
+    }
+
+    asio::awaitable<void> run(const http::request<http::empty_body>& request, bool status) {
+        socket_.set_option(ws::stream_base::timeout::suggested(beast::role_type::server));
+        socket_.read_message_max(4096);
+        co_await socket_.async_accept(request, use_awaitable);
+        if (status) snapshot();
+        else {
+            auto executor = socket_.get_executor();
+            subscription_ = logs_->subscribe([weak = weak_from_this(), executor](const LogEntry& entry) {
+                asio::post(executor, [weak, entry] {
+                    if (auto s = weak.lock(); s && s->filter_.matches(entry)) s->send(entry);
+                });
+            });
+            send(logs_->recent({{}, {}, {}, 100}));
+        }
+        beast::flat_buffer buffer;
+        for (;;) {
+            co_await socket_.async_read(buffer, use_awaitable);
+            if (!status) {
+                auto msg = json::parse(beast::buffers_to_string(buffer.data()), nullptr, false);
+                if (!msg.is_object()) co_return;
+                filter_ = {msg.value("level", ""), msg.value("category", ""), msg.value("search", "")};
+                send({{"type", "subscribed"}});
+            }
+            buffer.consume(buffer.size());
+        }
+    }
+};
+
+HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr<LogStore> logs)
+    : config_(std::move(config)), logs_(std::move(logs)),
+      acceptor_(io, {asio::ip::make_address(config_.host), config_.port}) {
+    accept();
+}
+
+static void report_session_error(LogStore& logs, std::exception_ptr error) {
+    if (!error) return;
+    try {
+        std::rethrow_exception(error);
+    } catch (const boost::system::system_error& e) {
+        const auto ec = e.code();
+        if (ec == http::error::end_of_stream || ec == ws::error::closed ||
+            ec == asio::error::eof || ec == asio::error::connection_reset ||
+            ec == asio::error::broken_pipe || ec == asio::error::operation_aborted ||
+            ec == beast::error::timeout || ec == asio::error::timed_out)
+            return;
+        logs.append({{}, "warn", "http", "manager", e.what()});
+    } catch (const std::exception& e) {
+        logs.append({{}, "error", "http", "manager", e.what()});
+    } catch (...) {
+        logs.append({{}, "error", "http", "manager", "Unknown session exception"});
+    }
+}
+
+void HttpServer::accept() {
+    acceptor_.async_accept([this](beast::error_code ec, tcp::socket socket) {
+        if (!ec) {
+            asio::co_spawn(acceptor_.get_executor(), serve(std::move(socket)),
+                [logs = logs_](std::exception_ptr error) { report_session_error(*logs, error); });
+        }
+        if (acceptor_.is_open()) accept();
+    });
+}
+
+asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
+    beast::error_code ec;
+    const auto peer = socket.remote_endpoint(ec);
+    if (ec) co_return;
+    const bool forbidden = config_.ingress_only && !IngressGuard::allows(peer.address());
+    beast::tcp_stream stream(std::move(socket));
+    beast::flat_buffer buffer;
+    for (;;) {
+        stream.expires_after(15s);
+        http::request<http::empty_body> request;
+        co_await http::async_read(stream, buffer, request, use_awaitable);
+        http::response<http::string_body> response(http::status::ok, request.version());
+        response.keep_alive(request.keep_alive() && !forbidden);
+        response.set(http::field::content_type, "application/json");
+        std::string_view target(request.target());
+        auto split = target.find('?');
+        auto path = target.substr(0, split);
+        if (forbidden) response.result(http::status::forbidden);
+        else if (request.method() != http::verb::get) response.result(http::status::method_not_allowed);
+        else if (ws::is_upgrade(request) && (path == "/ws/status" || path == "/ws/logs")) {
+            stream.expires_never();
+            auto session = std::make_shared<Stream>(std::move(stream), *this, logs_);
+            co_await session->run(request, path == "/ws/status");
+            co_return;
+        } else if (path == "/api/health" || path == "/api/health/live" || path == "/api/health/ready")
+            response.body() = R"({"status":"ok"})";
+        else if (path == "/api/status") response.body() = status().dump();
+        else if (path == "/api/startup") response.body() = R"(["configuration","listening"])";
+        else if (path == "/api/logs") {
+            try {
+                auto query = split == target.npos ? std::string_view{} : target.substr(split + 1);
+                response.body() = json(logs_->recent(parse_query(query))).dump();
+            } catch (const std::invalid_argument&) {
+                response.result(http::status::bad_request);
+            }
+        } else if (path == "/api" || path.starts_with("/api/") || path.starts_with("/ws/"))
+            response.result(http::status::not_found);
+        else {
+            const auto& asset = asset_for(path);
+            response.set(http::field::content_type, asset.type);
+            response.set(http::field::content_encoding, "gzip");
+            response.set(http::field::etag, asset.etag);
+            if (request[http::field::if_none_match] == asset.etag)
+                response.result(http::status::not_modified);
+            else response.body().assign(reinterpret_cast<const char*>(asset.bytes.data()), asset.bytes.size());
+        }
+        response.prepare_payload();
+        co_await http::async_write(stream, response, use_awaitable);
+        if (!response.keep_alive()) co_return;
+    }
+}
+}

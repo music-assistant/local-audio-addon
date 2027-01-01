@@ -164,6 +164,25 @@ jobs:
       - name: Parse the AppArmor profile
         run: scripts/apparmor_check.sh
 
+  manager-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    container: debian:trixie
+    steps:
+      - name: Install manager build and test dependencies
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends \
+            build-essential ca-certificates catch2 cmake git libboost-dev \
+            libyaml-cpp-dev nlohmann-json3-dev zlib1g-dev
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build and test the manager
+        run: |
+          cmake -S manager -B manager/build -DLOCAL_AUDIO_BUILD_TESTS=ON
+          cmake --build manager/build --parallel 2
+          ctest --test-dir manager/build --output-on-failure
+
   build:
     name: ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
