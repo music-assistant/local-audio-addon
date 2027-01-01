@@ -135,7 +135,7 @@ public:
             || !sinks.complete
             || !wait(lock, pa_context_get_source_info_list(context_, collect<pa_source_info, Source>, &sources))
             || !sources.complete) return {};
-        return {std::move(cards.items), std::move(sinks.items), std::move(sources.items)};
+        return {std::move(cards.items), std::move(sinks.items), std::move(sources.items), true};
     }
 
     bool set_card_profile(const std::string& card, const std::string& profile) override {

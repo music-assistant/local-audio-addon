@@ -5,11 +5,9 @@
 namespace manager {
 using nlohmann::json;
 
-AudioApi::AudioApi(boost::asio::io_context& io, std::shared_ptr<LogStore> logs,
-                   std::filesystem::path dir, bool mock, std::function<void()> changed)
-    : store_(dir), backend_(mock ? std::make_unique<MockAudioBackend>()
-                                : pulse_backend(io, logs, changed)),
-      changed_(std::move(changed)), mock_(mock) {}
+AudioApi::AudioApi(std::filesystem::path dir, std::unique_ptr<IAudioBackend> backend,
+                   bool mock, std::function<void()> changed)
+    : store_(dir), backend_(std::move(backend)), changed_(std::move(changed)), mock_(mock) {}
 
 static Identity sink_id(const AudioSnapshot& audio, const Sink& sink) {
     auto card = std::ranges::find(audio.cards, sink.card, &Card::index);
@@ -23,6 +21,7 @@ static Identity sink_id(const AudioSnapshot& audio, const Sink& sink) {
 
 AudioResponse AudioApi::list(bool cards) {
     auto audio = backend_->snapshot();
+    if (!audio.available) return {503};
     auto result = json::array();
     if (cards) {
         auto labels = card_labels(audio.cards);
@@ -76,6 +75,7 @@ static bool fields(const json& body, std::initializer_list<std::string_view> all
 AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_view action,
                                const json& body) {
     auto audio = backend_->snapshot();
+    if (!audio.available) return {503};
     if (!cards) {
         auto sink = std::ranges::find_if(audio.sinks, [&](const Sink& s) {
             return sink_id(audio, s).key == key;

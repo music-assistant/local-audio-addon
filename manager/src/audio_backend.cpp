@@ -23,6 +23,7 @@ bool apply_sink_reset(IAudioBackend& backend) {
     using namespace std::chrono_literals;
     bool ok = true;
     auto devices = backend.snapshot();
+    if (!devices.available) return false;
     for (const auto& sink : devices.sinks) {
         if (sink.driver != "module-alsa-card.c" || sink.state == "SUSPENDED") continue;
         if (!backend.suspend_sink(sink.name, true)) {
@@ -61,6 +62,7 @@ static Sink mock_sink(const Card& card) {
 }
 
 MockAudioBackend::MockAudioBackend() {
+    data_.available = true;
     data_.cards = {
         {0, "alsa_card.usb-Topping", "module-alsa-card.c", "output:analog-stereo",
          {{"device.description","Topping E30 II"}, {"device.bus","usb"},

@@ -1,4 +1,5 @@
 #include "alsa_capabilities.h"
+#include "audio_api.h"
 #include "device_store.h"
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
@@ -13,6 +14,24 @@ struct Directory {
     fs::path dir = mkdtemp(path);
     ~Directory() { fs::remove_all(dir); }
 };
+}
+
+TEST_CASE_METHOD(Directory, "Audio requests distinguish unreachable servers from empty inventories") {
+    struct Backend : MockAudioBackend {
+        AudioSnapshot result;
+        AudioSnapshot snapshot() override { return result; }
+    };
+    auto backend = std::make_unique<Backend>();
+    auto& inventory = backend->result;
+    AudioApi api(dir, std::move(backend), true, [] {});
+    REQUIRE(api.request("GET", "/api/cards", "").status == 503);
+    REQUIRE(api.request("GET", "/api/devices", "").status == 503);
+    REQUIRE(api.request("PUT", "/api/devices/missing", "{}").status == 503);
+    inventory.available = true;
+    auto response = api.request("GET", "/api/devices", "");
+    REQUIRE(response.status == 200);
+    REQUIRE(response.body == nlohmann::json::array());
+    REQUIRE(api.request("PUT", "/api/devices/missing", "{}").status == 404);
 }
 
 TEST_CASE_METHOD(Directory, "Stable hardware priority and legacy migration on write") {

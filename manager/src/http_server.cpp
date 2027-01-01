@@ -167,11 +167,14 @@ public:
 HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr<LogStore> logs,
                        std::shared_ptr<ProcessSupervisor> supervisor)
     : config_(std::move(config)), logs_(std::move(logs)), supervisor_(std::move(supervisor)),
-      acceptor_(io, {asio::ip::make_address(config_.host), config_.port}),
-      audio_(io, logs_, config_.config().parent_path(), config_.mock_hardware, [viewers = viewers_] {
-          for (auto& viewer : *viewers)
-              if (auto stream = viewer.lock()) stream->devices_changed();
-      }) {
+      acceptor_(io, {asio::ip::make_address(config_.host), config_.port}) {
+    auto changed = [viewers = viewers_] {
+        for (auto& viewer : *viewers)
+            if (auto stream = viewer.lock()) stream->devices_changed();
+    };
+    auto backend = config_.mock_hardware ? std::make_unique<MockAudioBackend>()
+                                         : pulse_backend(io, logs_, changed);
+    audio_.emplace(config_.config().parent_path(), std::move(backend), config_.mock_hardware, changed);
     accept();
 }
 
@@ -228,7 +231,7 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
         else if (path == "/api/devices" || path.starts_with("/api/devices/") ||
                  path == "/api/cards" || path.starts_with("/api/cards/")) {
             try {
-                auto result = audio_.request(request.method_string(), decode(path), request.body());
+                auto result = audio_->request(request.method_string(), decode(path), request.body());
                 response.result(result.status);
                 response.body() = result.body.dump(-1, ' ', false, json::error_handler_t::replace);
             } catch (const std::invalid_argument&) {

@@ -38,6 +38,7 @@ struct AudioSnapshot {
     std::vector<Card> cards;
     std::vector<Sink> sinks;
     std::vector<Source> sources;
+    bool available = false;
 };
 struct Tone {
     std::string channel = "front-left";

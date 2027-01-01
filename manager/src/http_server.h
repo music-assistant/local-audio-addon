@@ -27,7 +27,7 @@ private:
     boost::asio::ip::tcp::acceptor acceptor_;
     using Viewers = std::vector<std::weak_ptr<Stream>>;
     std::shared_ptr<Viewers> viewers_ = std::make_shared<Viewers>();
-    AudioApi audio_;
+    std::optional<AudioApi> audio_;
     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };
 }
