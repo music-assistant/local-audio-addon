@@ -56,6 +56,7 @@ AudioResponse AudioApi::list(bool cards) {
         auto labels = card_labels(audio.cards);
         for (const auto& card : audio.cards) {
             auto id = identify(card.properties, card.name);
+            auto settings = store_.card(id);
             auto profiles = json::array();
             for (const auto& p : card.profiles)
                 profiles.push_back({{"name", p.name}, {"description", p.description},
@@ -67,8 +68,8 @@ AudioResponse AudioApi::list(bool cards) {
                 {"display_name", labels.at(card.index)}, {"bus_type", id.bus_type},
                 {"identifiers", id.identifiers}, {"profiles", profiles}, {"ports", card.ports},
                 {"active_profile", card.active_profile}, {"off", card.active_profile == "off"},
-                {"boot_muted", store_.card(id).boot_muted}, {"muted", muted},
-                {"max_volume", store_.device(id).max_volume}});
+                {"boot_muted", settings.boot_muted}, {"muted", muted},
+                {"max_volume", settings.max_volume}});
         }
         return {200, result};
     }
@@ -101,8 +102,19 @@ static bool fields(const json& body, std::initializer_list<std::string_view> all
     return true;
 }
 
-static bool apply_limit(IAudioBackend& backend, const Sink& sink, unsigned limit) {
+static bool apply_limit(IAudioBackend& backend, const Sink& sink, int card_limit, int output_limit) {
+    unsigned limit = std::min(card_limit, output_limit);
     return sink.volume <= limit || backend.set_sink_volume(sink.name, limit);
+}
+
+bool AudioApi::apply_card_limit(const AudioSnapshot& audio, uint32_t card, int limit) {
+    bool ok = true;
+    for (const auto& sink : audio.sinks) {
+        if (sink.card != card) continue;
+        auto output = store_.device(sink_id(audio, sink));
+        if (!apply_limit(*backend_, sink, limit, output.max_volume)) ok = false;
+    }
+    return ok;
 }
 
 AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_view action,
@@ -135,7 +147,10 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
         settings.hidden = body.value("hidden", settings.hidden);
         if (body.contains("max_volume")) {
             settings.max_volume = integer(body.at("max_volume"), 0, 100);
-            if (!apply_limit(*backend_, *sink, settings.max_volume)) return {503};
+            auto card = std::ranges::find(audio.cards, sink->card, &Card::index);
+            int limit = card == audio.cards.end() ? 100 :
+                store_.card(identify(card->properties, card->name)).max_volume;
+            if (!apply_limit(*backend_, *sink, limit, settings.max_volume)) return {503};
         }
         settings.last_known_sink = sink->name;
         store_.save_device(id, settings);
@@ -146,7 +161,11 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
         if (card == audio.cards.end()) return {404};
         if (body.size() != 1) return {400};
         auto id = identify(card->properties, card->name);
-        if (action == "profile" || action == "boot-mute") {
+        if (action == "mute") {
+            bool muted = body.at("muted").get<bool>();
+            for (const auto& sink : audio.sinks)
+                if (sink.card == card->index && !backend_->set_sink_mute(sink.name, muted)) return {503};
+        } else {
             auto settings = store_.card(id);
             settings.card_name = card->name;
             if (action == "profile") {
@@ -155,14 +174,12 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
                 if (p == card->profiles.end() || !p->available) return {400};
                 if (!backend_->set_card_profile(card->name, profile)) return {503};
                 auto updated = backend_->snapshot();
-                if (!updated.available) return {503};
-                auto card_limit = store_.device(id).max_volume;
-                for (const auto& sink : updated.sinks) {
-                    if (sink.card != card->index) continue;
-                    auto device_limit = store_.device(sink_id(updated, sink)).max_volume;
-                    if (!apply_limit(*backend_, sink, std::min(card_limit, device_limit))) return {503};
-                }
+                if (!updated.available || !apply_card_limit(updated, card->index, settings.max_volume))
+                    return {503};
                 settings.profile_name = profile;
+            } else if (action == "max-volume") {
+                settings.max_volume = integer(body.at("max_volume"), 0, 100);
+                if (!apply_card_limit(audio, card->index, settings.max_volume)) return {503};
             } else {
                 auto boot = body.at("boot_muted").get<std::string>();
                 if (boot != "unset" && boot != "muted" && boot != "unmuted") return {400};
@@ -170,27 +187,6 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
                 if (settings.profile_name.empty()) settings.profile_name = card->active_profile;
             }
             store_.save_card(id, settings);
-        } else if (action == "mute") {
-            bool muted = body.at("muted").get<bool>();
-            for (const auto& sink : audio.sinks)
-                if (sink.card == card->index && !backend_->set_sink_mute(sink.name, muted)) return {503};
-        } else {
-            unsigned limit = integer(body.at("max_volume"), 0, 100);
-            auto settings = store_.device(id);
-            settings.max_volume = limit;
-            for (const auto& sink : audio.sinks) {
-                if (sink.card != card->index) continue;
-                if (!apply_limit(*backend_, sink, limit)) return {503};
-                settings.last_known_sink = sink.name;
-                auto target = sink_id(audio, sink);
-                if (target.key != id.key) {
-                    auto device = store_.device(target);
-                    device.max_volume = limit;
-                    device.last_known_sink = sink.name;
-                    store_.save_device(target, device);
-                }
-            }
-            store_.save_device(id, settings);
         }
     }
     changed_();

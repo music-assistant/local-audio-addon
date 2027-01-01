@@ -120,7 +120,8 @@ TEST_CASE_METHOD(Fixture, "Ingress device settings, test tones and card controls
     REQUIRE(devices()[1]["max_volume"] == 45);
     REQUIRE(put(card + "/max-volume", R"({"max_volume":0})") == 200);
     REQUIRE(devices()[1]["sink"]["volume"] == 0);
-    REQUIRE(devices()[1]["max_volume"] == 0);
+    REQUIRE(cards()[1]["max_volume"] == 0);
+    REQUIRE(devices()[1]["max_volume"] == 45);
     REQUIRE(put(card + "/profile", R"({"profile_name":"off"})") == 200);
     REQUIRE(cards()[1]["off"] == true);
     REQUIRE(devices().size() == 1);

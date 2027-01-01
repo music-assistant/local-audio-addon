@@ -92,7 +92,8 @@ DeviceSettings DeviceStore::device(const Identity& id) const {
 CardSettings DeviceStore::card(const Identity& id) const {
     auto node = lookup(load(profiles_), id);
     return {node["card_name"].as<std::string>(""), node["profile_name"].as<std::string>(""),
-            node["boot_muted"].as<std::string>("unset")};
+            node["boot_muted"].as<std::string>("unset"),
+            std::clamp(node["max_volume"].as<int>(100), 0, 100)};
 }
 
 // Migrate on the next authorized write, never as a side effect of discovery.
@@ -118,6 +119,7 @@ void DeviceStore::save_card(const Identity& id, const CardSettings& settings) {
     node["card_name"] = settings.card_name;
     node["profile_name"] = settings.profile_name;
     node["boot_muted"] = settings.boot_muted;
+    node["max_volume"] = std::clamp(settings.max_volume, 0, 100);
     save(profiles_, id, node);
 }
 }

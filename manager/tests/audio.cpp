@@ -48,17 +48,19 @@ TEST_CASE_METHOD(Directory, "Corrupt device YAML logs the error without exposing
     REQUIRE_FALSE(errors.front().message.empty());
 }
 
+struct MultiOutputBackend : MockAudioBackend {
+    AudioSnapshot snapshot() override {
+        auto audio = MockAudioBackend::snapshot();
+        auto extra = audio.sinks.front();
+        extra.name += ".extra";
+        extra.volume = 20;
+        audio.sinks.push_back(extra);
+        return audio;
+    }
+};
+
 TEST_CASE_METHOD(Directory, "Multi-output profiles inherit settings until an output overrides them") {
-    struct Backend : MockAudioBackend {
-        AudioSnapshot snapshot() override {
-            auto audio = MockAudioBackend::snapshot();
-            auto extra = audio.sinks.front();
-            extra.name += ".extra";
-            audio.sinks.push_back(extra);
-            return audio;
-        }
-    };
-    auto backend = std::make_unique<Backend>();
+    auto backend = std::make_unique<MultiOutputBackend>();
     auto sink = backend->snapshot().sinks.front();
     DeviceStore(dir).save_device(identify(sink.properties, sink.name), {"Desk", sink.name, true, 35});
     AudioApi api(dir, std::move(backend), true, [] {}, std::make_shared<LogStore>());
@@ -71,6 +73,26 @@ TEST_CASE_METHOD(Directory, "Multi-output profiles inherit settings until an out
     REQUIRE(api.request("PUT", path, R"({"alias":"Second"})").status == 200);
     REQUIRE(devices().front()["alias"] == "Desk");
     REQUIRE(devices().back()["alias"] == "Second");
+}
+
+TEST_CASE_METHOD(Directory, "Raising a card limit preserves and enforces the separate output limit") {
+    std::unique_ptr<MockAudioBackend> backend;
+    SECTION("same hardware key") { backend = std::make_unique<MockAudioBackend>(); }
+    SECTION("multi-output suffix") { backend = std::make_unique<MultiOutputBackend>(); }
+    auto& hardware = *backend;
+    auto sink = hardware.snapshot().sinks.front();
+    auto id = identify(sink.properties, sink.name);
+    AudioApi api(dir, std::move(backend), true, [] {}, std::make_shared<LogStore>());
+    auto card = "/api/cards/" + id.key + "/max-volume";
+    REQUIRE(api.request("PUT", card, R"({"max_volume":50})").status == 200);
+    auto devices = [&] { return api.request("GET", "/api/devices", "").body; };
+    auto output = "/api/devices/" + devices().front()["key"].get<std::string>();
+    REQUIRE(api.request("PUT", output, R"({"max_volume":30})").status == 200);
+    REQUIRE(hardware.set_sink_volume(sink.name, 90));
+    REQUIRE(api.request("PUT", card, R"({"max_volume":80})").status == 200);
+    REQUIRE(DeviceStore(dir).card(id).max_volume == 80);
+    REQUIRE(devices().front()["max_volume"] == 30);
+    REQUIRE(hardware.snapshot().sinks.front().volume == 30);
 }
 
 TEST_CASE_METHOD(Directory, "Startup mute runs once in Advanced Mode and never in Basic Mode") {

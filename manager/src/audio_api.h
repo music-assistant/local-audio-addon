@@ -14,6 +14,7 @@ class AudioApi {
     std::function<void()> changed_;
     bool mock_;
     bool boot_mute_pending_ = true;
+    bool apply_card_limit(const AudioSnapshot& audio, uint32_t card, int limit);
     AudioResponse list(bool cards);
     AudioResponse update(bool cards, std::string_view key, std::string_view action,
                          const nlohmann::json& body);

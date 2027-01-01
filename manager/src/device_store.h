@@ -18,6 +18,7 @@ struct DeviceSettings {
 };
 struct CardSettings {
     std::string card_name, profile_name, boot_muted = "unset";
+    int max_volume = 100;
 };
 class DeviceStore {
     std::filesystem::path devices_, profiles_;
