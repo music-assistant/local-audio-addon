@@ -35,6 +35,24 @@ TEST_CASE_METHOD(Directory, "Audio requests distinguish unreachable servers from
     REQUIRE(api.request("PUT", "/api/devices/missing", "{}").status == 404);
 }
 
+TEST_CASE_METHOD(Directory, "Only overlapping tones are conflicts; backend failures log and return 503") {
+    struct Backend : MockAudioBackend {
+        ToneResult result = ToneResult::Busy;
+        ToneResult play_test_tone(const Sink&, const Tone&) override { return result; }
+    };
+    auto backend = std::make_unique<Backend>();
+    auto& result = backend->result;
+    auto logs = std::make_shared<LogStore>();
+    AudioApi api(dir / "config.yaml", std::move(backend), true, [] {}, logs);
+    auto devices = api.request("GET", "/api/devices", "").body;
+    auto path = "/api/devices/" + devices.front()["key"].get<std::string>() + "/test-tone";
+    REQUIRE(api.request("POST", path, "").status == 409);
+    REQUIRE(logs->recent({}).empty());
+    result = ToneResult::Unavailable;
+    REQUIRE(api.request("POST", path, "").status == 503);
+    REQUIRE(logs->recent({"error", "audio", "test tone"}).size() == 1);
+}
+
 TEST_CASE_METHOD(Directory, "Corrupt device YAML logs the error without exposing it in the response") {
     auto logs = std::make_shared<LogStore>();
     AudioApi api(dir / "config.yaml", std::make_unique<MockAudioBackend>(), true, [] {}, logs);
@@ -213,8 +231,8 @@ TEST_CASE("Duplicate labels, Bluetooth metadata and mock hardware controls") {
     REQUIRE(backend.set_sink_mute(sink.name, true));
     REQUIRE(backend.snapshot().sinks.back().volume == 31);
     REQUIRE(backend.snapshot().sinks.back().muted);
-    REQUIRE(backend.play_test_tone(sink, {"rear-right"}));
-    REQUIRE_FALSE(backend.play_test_tone(sink, {"side-right"}));
+    REQUIRE(backend.play_test_tone(sink, {"rear-right"}) == ToneResult::Ok);
+    REQUIRE(backend.play_test_tone(sink, {"side-right"}) == ToneResult::Unavailable);
 }
 
 TEST_CASE_METHOD(Directory, "DAC probing prefers host USB playback, then local HDA and negotiated spec") {

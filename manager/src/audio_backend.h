@@ -40,6 +40,7 @@ struct AudioSnapshot {
     std::vector<Source> sources;
     bool available = false;
 };
+enum class ToneResult { Ok, Busy, Unavailable };
 struct Tone {
     std::string channel = "front-left";
     int frequency_hz = 1000, duration_ms = 1500;
@@ -55,7 +56,7 @@ public:
     virtual bool set_sink_mute(const std::string& sink, bool muted) = 0;
     virtual bool set_sink_volume(const std::string& sink, unsigned percent) = 0;
     virtual bool suspend_sink(const std::string& sink, bool suspended) = 0;
-    virtual bool play_test_tone(const Sink& sink, const Tone& tone) = 0;
+    virtual ToneResult play_test_tone(const Sink& sink, const Tone& tone) = 0;
 };
 // The owning worker serializes requests and retries and must join before backend destruction.
 std::unique_ptr<IAudioBackend> pulse_backend(boost::asio::thread_pool& worker,
@@ -71,7 +72,7 @@ public:
     bool set_sink_mute(const std::string&, bool) override;
     bool set_sink_volume(const std::string&, unsigned) override;
     bool suspend_sink(const std::string&, bool) override;
-    bool play_test_tone(const Sink&, const Tone&) override;
+    ToneResult play_test_tone(const Sink&, const Tone&) override;
 };
 
 bool apply_sink_reset(IAudioBackend& backend);

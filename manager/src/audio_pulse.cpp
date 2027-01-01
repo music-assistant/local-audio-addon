@@ -178,25 +178,26 @@ public:
             context_, sink.c_str(), suspended, success, &ok)) && ok;
     }
 
-    bool play_test_tone(const Sink& sink, const Tone& tone) override {
+    ToneResult play_test_tone(const Sink& sink, const Tone& tone) override {
         if (sink.name.empty() || std::count(sink.channels.begin(), sink.channels.end(), tone.channel) != 1)
-            return false;
+            return ToneResult::Unavailable;
         pa_channel_map map;
         pa_channel_map_init_mono(&map);
         map.map[0] = pa_channel_position_from_string(tone.channel.c_str());
-        if (!pa_channel_map_valid(&map)) return false;
+        if (!pa_channel_map_valid(&map)) return ToneResult::Unavailable;
         std::vector<int16_t> pcm;
         try {
             pcm = tone_pcm(tone);
         } catch (const std::invalid_argument&) {
-            return false;
+            return ToneResult::Unavailable;
         }
 
         Lock lock(main_);
-        if (!ready() || tones_.contains(sink.name)) return false;
+        if (!ready()) return ToneResult::Unavailable;
+        if (tones_.contains(sink.name)) return ToneResult::Busy;
         const pa_sample_spec spec{PA_SAMPLE_S16NE, 44100, 1};
         auto stream = pa_stream_new(context_, "Speaker test", &spec, &map);
-        if (!stream) return false;
+        if (!stream) return ToneResult::Unavailable;
         auto& playing = tones_.emplace(sink.name,
             Playback{this, sink.name, stream, std::move(pcm)}).first->second;
         pa_stream_set_state_callback(stream, [](pa_stream*, void* data) {
@@ -214,25 +215,25 @@ public:
             || text(pa_stream_get_device_name(stream)) != sink.name
             || !pa_channel_map_equal(pa_stream_get_channel_map(stream), &map)) {
             finish(playing);
-            return false;
+            return ToneResult::Unavailable;
         }
         pa_stream_set_state_callback(stream, nullptr, nullptr);
         pa_stream_set_write_callback(stream, [](pa_stream*, size_t bytes, void* data) {
             auto& playback = *static_cast<Playback*>(data);
-            if (!feed(playback, bytes)) playback.owner->finish(playback);
+            if (!feed(playback, bytes)) playback.owner->finish(playback, "Test tone write failed");
         }, &playing);
         playing.timeout = pa_context_rttime_new(context_,
             pa_rtclock_now() + (tone.duration_ms + 2000) * PA_USEC_PER_MSEC,
             [](pa_mainloop_api*, pa_time_event*, const timeval*, void* data) {
                 auto& playback = *static_cast<Playback*>(data);
-                playback.owner->finish(playback);
+                playback.owner->finish(playback, "Test tone playback timed out");
             }, &playing);
         // READY may have delivered the first writable notification before we installed the callback.
         if (!playing.timeout || !feed(playing, pa_stream_writable_size(stream))) {
             finish(playing);
-            return false;
+            return ToneResult::Unavailable;
         }
-        return true;
+        return ToneResult::Ok;
     }
 
 private:
@@ -255,16 +256,19 @@ private:
         playing.offset += count;
         if (playing.offset < playing.pcm.size()) return true;
         pa_stream_set_write_callback(playing.stream, nullptr, nullptr);
-        playing.drain = pa_stream_drain(playing.stream, [](pa_stream*, int, void* data) {
+        playing.drain = pa_stream_drain(playing.stream, [](pa_stream*, int ok, void* data) {
             auto& playback = *static_cast<Playback*>(data);
             pa_operation_unref(playback.drain);
             playback.drain = nullptr;
-            playback.owner->finish(playback);
+            playback.owner->finish(playback, ok ? nullptr : "Test tone drain failed");
         }, &playing);
         return playing.drain != nullptr;
     }
 
-    void finish(Playback& playing) {
+    void finish(Playback& playing, const char* error = nullptr) {
+        if (error && logs_) boost::asio::post(worker_, [logs = logs_, message = std::string(error)] {
+            logs->append({{}, "error", "audio", "manager", message});
+        });
         if (playing.timeout) pa_threaded_mainloop_get_api(main_.loop)->time_free(playing.timeout);
         if (playing.drain) {
             pa_operation_cancel(playing.drain);

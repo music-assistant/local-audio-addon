@@ -126,7 +126,11 @@ bool AudioApi::apply_card_limit(const AudioSnapshot& audio, uint32_t card, int l
 AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_view action,
                                const json& body) {
     auto audio = backend_->snapshot();
-    if (!audio.available) return {503};
+    if (!audio.available) {
+        if (action == "test-tone")
+            logs_->append({{}, "error", "audio", "manager", "Test tone unavailable: no audio snapshot"});
+        return {503};
+    }
     if (!cards) {
         auto sink = std::ranges::find_if(audio.sinks, [&](const Sink& s) {
             return sink_id(audio, s).key == key;
@@ -142,7 +146,12 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
             tone.amplitude = body.value("amplitude", tone.amplitude);
             if (tone.amplitude < 0 || tone.amplitude > 1 ||
                 std::ranges::find(sink->channels, tone.channel) == sink->channels.end()) return {400};
-            if (!backend_->play_test_tone(*sink, tone)) return {409};
+            auto result = backend_->play_test_tone(*sink, tone);
+            if (result == ToneResult::Busy) return {409};
+            if (result == ToneResult::Unavailable) {
+                logs_->append({{}, "error", "audio", "manager", "Failed to start PulseAudio test tone"});
+                return {503};
+            }
             return {200};
         }
         if (body.empty() || !fields(body, {"alias", "hidden", "max_volume"})) return {400};

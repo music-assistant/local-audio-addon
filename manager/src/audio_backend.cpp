@@ -118,9 +118,10 @@ bool MockAudioBackend::suspend_sink(const std::string& name, bool value) {
     return true;
 }
 
-bool MockAudioBackend::play_test_tone(const Sink& sink, const Tone& tone) {
+ToneResult MockAudioBackend::play_test_tone(const Sink& sink, const Tone& tone) {
     auto target = find(sink.name);
-    return target && std::ranges::find(target->channels, tone.channel) != target->channels.end()
-        && !tone_pcm(tone).empty();
+    if (!target || std::ranges::find(target->channels, tone.channel) == target->channels.end())
+        return ToneResult::Unavailable;
+    return tone_pcm(tone).empty() ? ToneResult::Unavailable : ToneResult::Ok;
 }
 }
