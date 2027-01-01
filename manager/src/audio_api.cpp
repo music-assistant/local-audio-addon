@@ -1,13 +1,15 @@
 #include "audio_api.h"
 #include "alsa_capabilities.h"
+#include "log_store.h"
 #include <algorithm>
 
 namespace manager {
 using nlohmann::json;
 
 AudioApi::AudioApi(std::filesystem::path dir, std::unique_ptr<IAudioBackend> backend,
-                   bool mock, std::function<void()> changed)
-    : store_(dir), backend_(std::move(backend)), changed_(std::move(changed)), mock_(mock) {}
+                   bool mock, std::function<void()> changed, std::shared_ptr<LogStore> logs)
+    : store_(dir), logs_(std::move(logs)), backend_(std::move(backend)),
+      changed_(std::move(changed)), mock_(mock) {}
 
 static Identity sink_id(const AudioSnapshot& audio, const Sink& sink) {
     auto card = std::ranges::find(audio.cards, sink.card, &Card::index);
@@ -176,7 +178,8 @@ AudioResponse AudioApi::request(std::string_view method, std::string_view path,
     return {400};
 } catch (const std::invalid_argument&) {
     return {400};
-} catch (const std::exception&) {
+} catch (const std::exception& error) {
+    logs_->append({{}, "error", "audio", "manager", error.what()});
     return {500};
 }
 }

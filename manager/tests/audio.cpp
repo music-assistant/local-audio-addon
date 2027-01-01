@@ -1,6 +1,7 @@
 #include "alsa_capabilities.h"
 #include "audio_api.h"
 #include "device_store.h"
+#include "log_store.h"
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
 #include <unistd.h>
@@ -23,7 +24,7 @@ TEST_CASE_METHOD(Directory, "Audio requests distinguish unreachable servers from
     };
     auto backend = std::make_unique<Backend>();
     auto& inventory = backend->result;
-    AudioApi api(dir, std::move(backend), true, [] {});
+    AudioApi api(dir, std::move(backend), true, [] {}, std::make_shared<LogStore>());
     REQUIRE(api.request("GET", "/api/cards", "").status == 503);
     REQUIRE(api.request("GET", "/api/devices", "").status == 503);
     REQUIRE(api.request("PUT", "/api/devices/missing", "{}").status == 503);
@@ -32,6 +33,19 @@ TEST_CASE_METHOD(Directory, "Audio requests distinguish unreachable servers from
     REQUIRE(response.status == 200);
     REQUIRE(response.body == nlohmann::json::array());
     REQUIRE(api.request("PUT", "/api/devices/missing", "{}").status == 404);
+}
+
+TEST_CASE_METHOD(Directory, "Corrupt device YAML logs the error without exposing it in the response") {
+    auto logs = std::make_shared<LogStore>();
+    AudioApi api(dir, std::make_unique<MockAudioBackend>(), true, [] {}, logs);
+    std::ofstream(dir / "devices.yaml") << "invalid: [";
+    auto result = api.request("GET", "/api/devices", "");
+    REQUIRE(result.status == 500);
+    REQUIRE(result.body.empty());
+    auto errors = logs->recent({"error", "audio", ""});
+    REQUIRE(errors.size() == 1);
+    REQUIRE(errors.front().source == "manager");
+    REQUIRE_FALSE(errors.front().message.empty());
 }
 
 TEST_CASE_METHOD(Directory, "Stable hardware priority and legacy migration on write") {

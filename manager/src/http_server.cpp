@@ -174,7 +174,7 @@ HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr
     };
     auto backend = config_.mock_hardware ? std::make_unique<MockAudioBackend>()
                                          : pulse_backend(io, logs_, changed);
-    audio_.emplace(config_.config().parent_path(), std::move(backend), config_.mock_hardware, changed);
+    audio_.emplace(config_.config().parent_path(), std::move(backend), config_.mock_hardware, changed, logs_);
     accept();
 }
 
