@@ -245,15 +245,12 @@ bool CustomSinks::load(const CustomSink& def) {
     return false;
 }
 
-void CustomSinks::restore(const AudioSnapshot& audio) {
+void CustomSinks::restore(AudioSnapshot& audio) {
     auto defs = read(audio);
-    auto current = audio;
     for (const auto& name : load_order(defs)) {
         auto& def = defs.at(name);
-        if (auto sink = live_sink(current, name)) {
-            if (def.owns(*sink) && sink->volume != unsigned(def.volume))
-                backend_.set_sink_volume(name, def.volume);
-        } else if (ready(def, current) && load(def)) current = backend_.snapshot();
+        if (live_sink(audio, name)) continue;
+        if (ready(def, audio) && load(def)) audio = backend_.snapshot();
     }
 }
 

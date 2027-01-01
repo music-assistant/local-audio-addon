@@ -89,13 +89,10 @@ void AudioApi::apply_saved_settings() try {
     if (!audio.available) return;
     const bool startup = boot_mute_pending_;
     boot_mute_pending_ = false;
-    if (startup) {
-        try {
-            CustomSinks(config_.parent_path(), *backend_).restore(audio);
-            audio = backend_->snapshot();
-        } catch (const std::exception& error) {
-            logs_->append({{}, "error", "audio", "manager", error.what()});
-        }
+    try {
+        CustomSinks(config_.parent_path(), *backend_).restore(audio);
+    } catch (const std::exception& error) {
+        logs_->append({{}, "error", "audio", "manager", error.what()});
     }
     for (const auto& sink : audio.sinks) {
         auto card = card_settings(store_, audio, sink);

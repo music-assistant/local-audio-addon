@@ -134,6 +134,27 @@ TEST_CASE_METHOD(Sinks, "Remap and combine dependencies reload in order and reje
     REQUIRE(caps["a"]["rates"] == json::array({48000}));
 }
 
+TEST_CASE_METHOD(Sinks, "Audio events restore only missing sinks after restart and late USB arrival") {
+    REQUIRE(post("remap", remap("desk")).status == 200);
+    REQUIRE(post("combine", {{"name", "all"}, {"slaves", {"desk", usb}}}).status == 200);
+    api.apply_saved_settings();
+    auto audio = hardware.snapshot();
+    REQUIRE(hardware.unload_module(live_sink(audio, "all")->owner_module));
+    REQUIRE(hardware.unload_module(live_sink(audio, "desk")->owner_module));
+    REQUIRE(hardware.set_card_profile(audio.cards.front().name, "off"));
+    hardware.args.clear();
+    api.apply_saved_settings();
+    REQUIRE(hardware.args.size() == 1);
+    REQUIRE(hardware.args.front().starts_with("sink_name=desk "));
+    REQUIRE(hardware.set_sink_volume("desk", 23));
+    REQUIRE(hardware.set_card_profile(audio.cards.front().name, "output:analog-stereo"));
+    api.apply_saved_settings();
+    api.apply_saved_settings();
+    REQUIRE(hardware.args.size() == 2);
+    REQUIRE(hardware.args.back().starts_with("sink_name=all "));
+    REQUIRE(live_sink(hardware.snapshot(), "desk")->volume == 23);
+}
+
 TEST_CASE_METHOD(Sinks, "Advanced startup resolves stale master and slave names and restores volume") {
     REQUIRE(post("remap", remap("desk")).status == 200);
     REQUIRE(post("combine", {{"name", "all"}, {"slaves", {"desk", usb}}}).status == 200);
