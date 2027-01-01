@@ -57,6 +57,7 @@ using Fixture = HttpFixture<true>;
 using Standalone = HttpFixture<false>;
 
 TEST_CASE_METHOD(Standalone, "Standalone audio discovery is read-only even with ingress headers") {
+    REQUIRE(json::parse(get("/api/status").body())["read_only"] == true);
     for (auto path : {"/api/devices", "/api/cards"}) {
         auto result = json::parse(get(path).body());
         REQUIRE(result.size() == 2);
@@ -158,12 +159,14 @@ TEST_CASE_METHOD(Fixture, "Player API is read-only even for ingress clients") {
     asio::post(io, [this] {
         manager::ManagedProcessSpec spec;
         spec.id = "basic";
+        spec.port = 8930;
         spec.executable = "/bin/sleep";
         spec.args = {"10"};
         supervisor->start(spec);
     });
     auto players = json::parse(get("/api/players").body());
     REQUIRE(players[0]["id"] == "basic");
+    REQUIRE(players[0]["port"] == 8930);
     REQUIRE(players[0]["running"] == true);
     REQUIRE(players[0]["pid"] > 0);
     REQUIRE(json::parse(get("/api/status").body())["players_count"] == 1);
@@ -202,6 +205,7 @@ TEST_CASE_METHOD(Fixture, "HTTP health, status, startup and filtered log history
     auto status = json::parse(get("/api/status").body());
     REQUIRE(status["mode"] == "basic");
     REQUIRE(status["mock_hardware"] == true);
+    REQUIRE(status["read_only"] == false);
     REQUIRE(status["rss_bytes"] > 0);
     REQUIRE(json::parse(get("/api/startup").body()).is_array());
     logs->append({{}, "info", "audio", "test", "new sink"});
@@ -228,7 +232,25 @@ TEST_CASE_METHOD(Fixture, "Embedded SPA is valid gzip at root and nested routes"
     REQUIRE(inflate(&stream, Z_FINISH) == Z_STREAM_END);
     inflateEnd(&stream);
     std::string html(reinterpret_cast<char*>(output), stream.total_out);
-    REQUIRE(html.find("Scaffold Ready") != html.npos);
+    REQUIRE(html.find("Local Audio") != html.npos);
+    REQUIRE(page[http::field::content_type].starts_with("text/html"));
+    auto css = html.find(".css\"");
+    REQUIRE(css != html.npos);
+    auto start = html.rfind("/assets/", css);
+    REQUIRE(start != html.npos);
+    auto style = get(html.substr(start, css + 4 - start));
+    REQUIRE(style[http::field::content_type] == "text/css");
+    REQUIRE(style[http::field::content_encoding] == "gzip");
+    auto js = html.find(".js\"");
+    if (js != html.npos) {
+        auto script = html.rfind("/assets/", js);
+        REQUIRE(script != html.npos);
+        REQUIRE(get(html.substr(script, js + 3 - script))[http::field::content_type] == "application/javascript");
+        REQUIRE(get("/favicon.svg")[http::field::content_type] == "image/svg+xml");
+    }
+    REQUIRE(get("/assets/missing.js").result_int() == 404);
+    REQUIRE(get("/assets/missing").result_int() == 404);
+    REQUIRE(get("/missing.png").result_int() == 404);
 }
 
 static json read_message(ws::stream<tcp::socket>& socket) {

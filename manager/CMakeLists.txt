@@ -15,11 +15,12 @@ find_package(yaml-cpp REQUIRED)
 find_package(ZLIB REQUIRED)
 find_program(GZIP gzip REQUIRED)
 
-set(web "${CMAKE_CURRENT_SOURCE_DIR}/web-placeholder")
-file(GLOB_RECURSE assets CONFIGURE_DEPENDS "${web}/*")
+set(LOCAL_AUDIO_WEB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/web-placeholder" CACHE PATH "Static web UI directory to embed")
+file(GLOB_RECURSE assets CONFIGURE_DEPENDS "${LOCAL_AUDIO_WEB_DIR}/*")
+file(CONFIGURE OUTPUT asset-list.txt CONTENT "${assets}")
 add_custom_command(OUTPUT assets.inc
-    COMMAND ${CMAKE_COMMAND} -DWEB=${web} -DGZIP=${GZIP} -P ${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake
-    DEPENDS ${assets} embed.cmake VERBATIM)
+    COMMAND ${CMAKE_COMMAND} -DWEB=${LOCAL_AUDIO_WEB_DIR} -DGZIP=${GZIP} -P ${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake
+    DEPENDS ${assets} asset-list.txt embed.cmake VERBATIM)
 add_library(manager STATIC src/config_paths.cpp src/atomic_yaml.cpp src/log_store.cpp
     src/embedded_assets.cpp assets.inc src/http_server.cpp src/control_socket.cpp
     src/process_supervisor.cpp src/audio_backend.cpp src/audio_pulse.cpp

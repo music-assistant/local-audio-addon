@@ -17,6 +17,7 @@ struct ManagedProcessSpec {
     std::optional<gid_t> gid;
     std::vector<gid_t> supplementary_groups;
     std::string home;
+    std::optional<uint16_t> port;
 };
 
 // All operations, including callbacks, run on the manager's single io thread.

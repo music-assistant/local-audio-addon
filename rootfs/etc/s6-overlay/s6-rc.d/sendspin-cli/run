@@ -105,6 +105,7 @@ manager_args=(
     --listen-host "${WEB_HOST}" --listen-port "${manager_port}"
     --basic-player-bin /usr/bin/sendspin-cli
     --basic-conf "${SENDSPIN_CONF}"
+    --basic-port "$((10#${SENDSPIN_PORT:-${SENDSPIN_DEFAULT_PORT}}))"
     --basic-state-dir "${SENDSPIN_STATE_DIR}"
     --basic-control-socket "${SENDSPIN_CONTROL_SOCKET}"
 )

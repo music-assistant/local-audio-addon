@@ -36,7 +36,7 @@ json HttpServer::status() const {
             {"players_count", supervisor_ ? supervisor_->size() : 0},
             {"basic_player", supervisor_ ? supervisor_->basic_summary() : json(nullptr)},
             {"uptime_seconds", uptime / 1s}, {"rss_bytes", resident * sysconf(_SC_PAGESIZE)},
-            {"mock_hardware", config_.mock_hardware}};
+            {"read_only", !config_.ingress_only}, {"mock_hardware", config_.mock_hardware}};
 }
 
 static std::string decode(std::string_view value) {
@@ -281,15 +281,14 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
             }
         } else if (path == "/api" || path.starts_with("/api/") || path.starts_with("/ws/"))
             response.result(http::status::not_found);
-        else {
-            const auto& asset = asset_for(path);
-            response.set(http::field::content_type, asset.type);
+        else if (const auto* asset = asset_for(path)) {
+            response.set(http::field::content_type, asset->type);
             response.set(http::field::content_encoding, "gzip");
-            response.set(http::field::etag, asset.etag);
-            if (request[http::field::if_none_match] == asset.etag)
+            response.set(http::field::etag, asset->etag);
+            if (request[http::field::if_none_match] == asset->etag)
                 response.result(http::status::not_modified);
-            else response.body().assign(reinterpret_cast<const char*>(asset.bytes.data()), asset.bytes.size());
-        }
+            else response.body().assign(reinterpret_cast<const char*>(asset->bytes.data()), asset->bytes.size());
+        } else response.result(http::status::not_found);
         response.prepare_payload();
         co_await http::async_write(stream, response, use_awaitable);
         if (!response.keep_alive()) co_return;
