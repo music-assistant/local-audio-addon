@@ -38,8 +38,17 @@ Properties parse_args(std::string_view args) {
 }
 
 std::string contents(const std::filesystem::path& path) {
+    struct stat info{};
+    if (stat(path.c_str(), &info)) throw DefaultPaReadError(errno, std::generic_category());
+    if (!S_ISREG(info.st_mode) || !(info.st_mode & 0444))
+        throw DefaultPaReadError(std::make_error_code(std::errc::permission_denied));
     std::ifstream input(path);
-    return {std::istreambuf_iterator<char>(input), {}};
+    if (!input) throw DefaultPaReadError(errno, std::generic_category());
+    try {
+        return {std::istreambuf_iterator<char>(input), {}};
+    } catch (const std::ios_base::failure& error) {
+        throw DefaultPaReadError(error.code());
+    }
 }
 }
 

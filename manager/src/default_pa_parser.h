@@ -2,6 +2,10 @@
 #include "custom_sinks.h"
 
 namespace manager {
+struct DefaultPaReadError : std::system_error {
+    using std::system_error::system_error;
+};
+
 std::optional<CustomSink> parse_module(const std::string& module, std::string_view args);
 
 class DefaultPa {

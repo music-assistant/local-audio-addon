@@ -232,6 +232,22 @@ TEST_CASE_METHOD(Sinks, "Advanced startup resolves stale master and slave names 
     REQUIRE(restored.snapshot().sinks[2].volume == 72);
 }
 
+TEST_CASE_METHOD(Sinks, "Legacy scan and import distinguish missing, unreadable and empty files") {
+    auto scan = [&] { return api.request("GET", "/api/sinks/import/scan", ""); };
+    auto import = [&] { return post("import", {{"names", {"desk"}}}); };
+    REQUIRE(scan().status == 404);
+    REQUIRE(scan().body["error"].get<std::string>().find("not found") != std::string::npos);
+    REQUIRE(import().status == 404);
+    std::ofstream(legacy) << "";
+    REQUIRE(scan().status == 200);
+    REQUIRE(scan().body["sinks"].empty());
+    fs::permissions(legacy, fs::perms::none);
+    REQUIRE(scan().status == 503);
+    REQUIRE(import().status == 503);
+    REQUIRE(import().body["error"].get<std::string>().starts_with("Cannot read default.pa"));
+    REQUIRE_FALSE(fs::exists(dir / "custom-sinks.yaml"));
+}
+
 TEST_CASE_METHOD(Sinks, "Editing an imported remap preserves explicit remix") {
     std::ofstream(legacy) << "load-module module-remap-sink sink_name=desk master=" << master
                           << " master_channel_map=rear-left remix=yes\n";

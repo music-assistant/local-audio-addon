@@ -220,13 +220,24 @@ static json describe(const CustomSink& def) {
 
 AudioResponse AudioApi::sinks(std::string_view method, std::string_view path, const json& body) {
     CustomSinks store(config_.parent_path(), *backend_);
+    std::optional<DefaultPa> legacy;
+    if ((method == "GET" && path == "/import/scan") || (method == "POST" && path == "/import")) {
+        if (method == "POST" && !AtomicYaml::advanced(config_)) return {409};
+        try {
+            legacy.emplace(default_pa_);
+        } catch (const DefaultPaReadError& error) {
+            if (error.code() == std::errc::no_such_file_or_directory)
+                return {404, {{"error", "default.pa not found; check the configured path or mount"}}};
+            return {503, {{"error", "Cannot read default.pa: " + error.code().message()}}};
+        }
+    }
     auto audio = backend_->snapshot();
     if (!audio.available) return {503};
     auto before = store.read(audio);
     if (method == "GET") {
         auto items = json::array();
         if (path == "/import/scan") {
-            for (const auto& [name, def] : DefaultPa(default_pa_).sinks) {
+            for (const auto& [name, def] : legacy->sinks) {
                 auto item = describe(def);
                 item["already_present"] = before.contains(name);
                 items.push_back(item);
@@ -253,7 +264,6 @@ AudioResponse AudioApi::sinks(std::string_view method, std::string_view path, co
     if (!AtomicYaml::advanced(config_)) return {409};
     auto after = before;
     std::set<std::string> changed;
-    std::optional<DefaultPa> legacy;
     if (method == "POST" && (path == "/remap" || path == "/combine")) {
         CustomSink def;
         if (path == "/remap") {
@@ -306,7 +316,6 @@ AudioResponse AudioApi::sinks(std::string_view method, std::string_view path, co
         if (!fields(body, {"names"})) return {400};
         auto names = body.at("names").get<Names>();
         if (names.empty()) return {400};
-        legacy.emplace(default_pa_);
         for (const auto& name : names) {
             if (!legacy->sinks.contains(name)) return {400};
             if (after.contains(name)) continue;
