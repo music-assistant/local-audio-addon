@@ -162,7 +162,10 @@ public:
         };
         if (!wait(lock, pa_context_get_sink_info_by_name(context_, sink.c_str(), read_volume, &volume))
             || !pa_cvolume_valid(&volume)) return false;
-        pa_cvolume_scale(&volume, PA_VOLUME_NORM * percent / 100);
+        // A mixer may have lowered the volume since the snapshot.
+        auto target = PA_VOLUME_NORM * percent / 100;
+        if (pa_cvolume_max(&volume) <= target) return true;
+        pa_cvolume_scale(&volume, target);
         bool ok = false;
         return wait(lock, pa_context_set_sink_volume_by_name(
             context_, sink.c_str(), &volume, success, &ok)) && ok;

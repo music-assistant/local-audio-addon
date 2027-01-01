@@ -7,34 +7,10 @@
 namespace manager {
 using nlohmann::json;
 
-AudioApi::AudioApi(std::filesystem::path dir, std::unique_ptr<IAudioBackend> backend,
+AudioApi::AudioApi(std::filesystem::path config, std::unique_ptr<IAudioBackend> backend,
                    bool mock, std::function<void()> changed, std::shared_ptr<LogStore> logs)
-    : store_(dir), logs_(std::move(logs)), backend_(std::move(backend)),
+    : config_(std::move(config)), store_(config_.parent_path()), logs_(std::move(logs)), backend_(std::move(backend)),
       changed_(std::move(changed)), mock_(mock) {}
-
-void AudioApi::apply_boot_mute(const std::filesystem::path& config) try {
-    if (!boot_mute_pending_) return;
-    boot_mute_pending_ = false;
-    if (!AtomicYaml::advanced(config)) return;
-    auto audio = backend_->snapshot();
-    if (!audio.available) {
-        // PulseAudio may start after the manager. Retry on its first recovery notification.
-        boot_mute_pending_ = true;
-        return;
-    }
-    for (const auto& card : audio.cards) {
-        auto mode = store_.card(identify(card.properties, card.name)).boot_muted;
-        if (mode != "muted" && mode != "unmuted") continue;
-        bool muted = mode == "muted";
-        for (const auto& sink : audio.sinks) {
-            if (sink.card == card.index && sink.muted != muted &&
-                !backend_->set_sink_mute(sink.name, muted))
-                logs_->append({{}, "warn", "audio", "manager", "Could not apply startup mute"});
-        }
-    }
-} catch (const std::exception& error) {
-    logs_->append({{}, "error", "audio", "manager", error.what()});
-}
 
 static Identity sink_id(const AudioSnapshot& audio, const Sink& sink) {
     auto card = std::ranges::find(audio.cards, sink.card, &Card::index);
@@ -107,7 +83,37 @@ static bool apply_limit(IAudioBackend& backend, const Sink& sink, int card_limit
     return sink.volume <= limit || backend.set_sink_volume(sink.name, limit);
 }
 
+static CardSettings card_settings(const DeviceStore& store, const AudioSnapshot& audio, const Sink& sink) {
+    auto card = std::ranges::find(audio.cards, sink.card, &Card::index);
+    if (card == audio.cards.end()) return {};
+    return store.card(identify(card->properties, card->name));
+}
+
+void AudioApi::apply_saved_settings() try {
+    if (!AtomicYaml::advanced(config_)) {
+        boot_mute_pending_ = false;
+        return;
+    }
+    auto audio = backend_->snapshot();
+    if (!audio.available) return;
+    const bool startup = boot_mute_pending_;
+    boot_mute_pending_ = false;
+    for (const auto& sink : audio.sinks) {
+        auto card = card_settings(store_, audio, sink);
+        auto output = store_.device(sink_id(audio, sink));
+        if (!apply_limit(*backend_, sink, card.max_volume, output.max_volume))
+            logs_->append({{}, "warn", "audio", "manager", "Could not apply volume limit"});
+        if (!startup || (card.boot_muted != "muted" && card.boot_muted != "unmuted")) continue;
+        bool muted = card.boot_muted == "muted";
+        if (sink.muted != muted && !backend_->set_sink_mute(sink.name, muted))
+            logs_->append({{}, "warn", "audio", "manager", "Could not apply startup mute"});
+    }
+} catch (const std::exception& error) {
+    logs_->append({{}, "error", "audio", "manager", error.what()});
+}
+
 bool AudioApi::apply_card_limit(const AudioSnapshot& audio, uint32_t card, int limit) {
+    if (!AtomicYaml::advanced(config_)) return true;
     bool ok = true;
     for (const auto& sink : audio.sinks) {
         if (sink.card != card) continue;
@@ -147,10 +153,9 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
         settings.hidden = body.value("hidden", settings.hidden);
         if (body.contains("max_volume")) {
             settings.max_volume = integer(body.at("max_volume"), 0, 100);
-            auto card = std::ranges::find(audio.cards, sink->card, &Card::index);
-            int limit = card == audio.cards.end() ? 100 :
-                store_.card(identify(card->properties, card->name)).max_volume;
-            if (!apply_limit(*backend_, *sink, limit, settings.max_volume)) return {503};
+            if (AtomicYaml::advanced(config_) &&
+                !apply_limit(*backend_, *sink, card_settings(store_, audio, *sink).max_volume,
+                             settings.max_volume)) return {503};
         }
         settings.last_known_sink = sink->name;
         store_.save_device(id, settings);

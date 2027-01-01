@@ -4,6 +4,7 @@
 #include <boost/beast/websocket.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <future>
+#include <fstream>
 #include <thread>
 #include <zlib.h>
 
@@ -70,6 +71,9 @@ TEST_CASE_METHOD(Standalone, "Standalone audio discovery is read-only even with 
 }
 
 TEST_CASE_METHOD(Fixture, "Ingress device settings, test tones and card controls") {
+    auto advanced = std::filesystem::path(data) / "advanced";
+    std::filesystem::create_directories(advanced);
+    std::ofstream(advanced / "config.yaml") << "{}";
     auto devices = [&] { return json::parse(get("/api/devices").body()); };
     auto cards = [&] { return json::parse(get("/api/cards").body()); };
     auto device = "/api/devices/" + devices()[1]["key"].get<std::string>();

@@ -177,13 +177,13 @@ HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr
     // Queue initialization before accepting requests: even the initial connection can block.
     asio::post(audio_worker_, [this, notify] {
         auto hardware_changed = [this, notify] {
-            audio_->apply_boot_mute(config_.config());
+            audio_->apply_saved_settings();
             notify();
         };
         auto backend = config_.mock_hardware ? std::make_unique<MockAudioBackend>()
                                              : pulse_backend(audio_worker_, logs_, hardware_changed);
-        audio_.emplace(config_.config().parent_path(), std::move(backend), config_.mock_hardware, notify, logs_);
-        audio_->apply_boot_mute(config_.config());
+        audio_.emplace(config_.config(), std::move(backend), config_.mock_hardware, notify, logs_);
+        audio_->apply_saved_settings();
     });
     accept();
 }

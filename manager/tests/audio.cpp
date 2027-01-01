@@ -24,7 +24,7 @@ TEST_CASE_METHOD(Directory, "Audio requests distinguish unreachable servers from
     };
     auto backend = std::make_unique<Backend>();
     auto& inventory = backend->result;
-    AudioApi api(dir, std::move(backend), true, [] {}, std::make_shared<LogStore>());
+    AudioApi api(dir / "config.yaml", std::move(backend), true, [] {}, std::make_shared<LogStore>());
     REQUIRE(api.request("GET", "/api/cards", "").status == 503);
     REQUIRE(api.request("GET", "/api/devices", "").status == 503);
     REQUIRE(api.request("PUT", "/api/devices/missing", "{}").status == 503);
@@ -37,7 +37,7 @@ TEST_CASE_METHOD(Directory, "Audio requests distinguish unreachable servers from
 
 TEST_CASE_METHOD(Directory, "Corrupt device YAML logs the error without exposing it in the response") {
     auto logs = std::make_shared<LogStore>();
-    AudioApi api(dir, std::make_unique<MockAudioBackend>(), true, [] {}, logs);
+    AudioApi api(dir / "config.yaml", std::make_unique<MockAudioBackend>(), true, [] {}, logs);
     std::ofstream(dir / "devices.yaml") << "invalid: [";
     auto result = api.request("GET", "/api/devices", "");
     REQUIRE(result.status == 500);
@@ -63,7 +63,7 @@ TEST_CASE_METHOD(Directory, "Multi-output profiles inherit settings until an out
     auto backend = std::make_unique<MultiOutputBackend>();
     auto sink = backend->snapshot().sinks.front();
     DeviceStore(dir).save_device(identify(sink.properties, sink.name), {"Desk", sink.name, true, 35});
-    AudioApi api(dir, std::move(backend), true, [] {}, std::make_shared<LogStore>());
+    AudioApi api(dir / "config.yaml", std::move(backend), true, [] {}, std::make_shared<LogStore>());
     auto devices = [&] { return api.request("GET", "/api/devices", "").body; };
     auto extra = devices().back();
     REQUIRE(extra["alias"] == "Desk");
@@ -82,7 +82,8 @@ TEST_CASE_METHOD(Directory, "Raising a card limit preserves and enforces the sep
     auto& hardware = *backend;
     auto sink = hardware.snapshot().sinks.front();
     auto id = identify(sink.properties, sink.name);
-    AudioApi api(dir, std::move(backend), true, [] {}, std::make_shared<LogStore>());
+    std::ofstream(dir / "config.yaml") << "{}";
+    AudioApi api(dir / "config.yaml", std::move(backend), true, [] {}, std::make_shared<LogStore>());
     auto card = "/api/cards/" + id.key + "/max-volume";
     REQUIRE(api.request("PUT", card, R"({"max_volume":50})").status == 200);
     auto devices = [&] { return api.request("GET", "/api/devices", "").body; };
@@ -93,6 +94,45 @@ TEST_CASE_METHOD(Directory, "Raising a card limit preserves and enforces the sep
     REQUIRE(DeviceStore(dir).card(id).max_volume == 80);
     REQUIRE(devices().front()["max_volume"] == 30);
     REQUIRE(hardware.snapshot().sinks.front().volume == 30);
+}
+
+TEST_CASE_METHOD(Directory, "Saved caps handle initial connection and external changes only in Advanced Mode") {
+    struct Backend : MockAudioBackend {
+        unsigned writes{};
+        bool set_sink_volume(const std::string& name, unsigned value) override {
+            ++writes;
+            return MockAudioBackend::set_sink_volume(name, value);
+        }
+    };
+    auto backend = std::make_unique<Backend>();
+    auto& hardware = *backend;
+    auto sink = hardware.snapshot().sinks.front();
+    auto id = identify(sink.properties, sink.name);
+    auto config = dir / "config.yaml";
+    AudioApi api(config, std::move(backend), true, [] {}, std::make_shared<LogStore>());
+    REQUIRE(api.request("PUT", "/api/cards/" + id.key + "/max-volume", R"({"max_volume":50})").status == 200);
+    REQUIRE(api.request("PUT", "/api/devices/" + id.key, R"({"max_volume":30})").status == 200);
+    REQUIRE(hardware.writes == 0);
+    SECTION("Basic leaves shared outputs unchanged") {
+        api.apply_saved_settings();
+        REQUIRE(hardware.MockAudioBackend::set_sink_volume(sink.name, 90));
+        api.apply_saved_settings();
+        REQUIRE(hardware.snapshot().sinks.front().volume == 90);
+        REQUIRE(hardware.writes == 0);
+    }
+    SECTION("Advanced lowers spikes without a feedback loop or raising quieter outputs") {
+        std::ofstream(config) << "{}";
+        api.apply_saved_settings();
+        REQUIRE(hardware.snapshot().sinks.front().volume == 30);
+        REQUIRE(hardware.MockAudioBackend::set_sink_volume(sink.name, 90));
+        api.apply_saved_settings();
+        REQUIRE(hardware.snapshot().sinks.front().volume == 30);
+        api.apply_saved_settings();
+        REQUIRE(hardware.MockAudioBackend::set_sink_volume(sink.name, 15));
+        api.apply_saved_settings();
+        REQUIRE(hardware.writes == 2);
+        REQUIRE(hardware.snapshot().sinks.front().volume == 15);
+    }
 }
 
 TEST_CASE_METHOD(Directory, "Startup mute runs once in Advanced Mode and never in Basic Mode") {
@@ -106,21 +146,21 @@ TEST_CASE_METHOD(Directory, "Startup mute runs once in Advanced Mode and never i
     store.save_card(identify(first.properties, first.name), {first.name, first.active_profile, "muted"});
     store.save_card(identify(last.properties, last.name), {last.name, last.active_profile, "unmuted"});
     REQUIRE(hardware.set_sink_mute(audio.sinks.back().name, true));
-    AudioApi api(dir, std::move(backend), true, [] {}, std::make_shared<LogStore>());
+    AudioApi api(config, std::move(backend), true, [] {}, std::make_shared<LogStore>());
     SECTION("Basic ignores saved settings even if the mode changes later") {
-        api.apply_boot_mute(config);
+        api.apply_saved_settings();
         std::ofstream(config) << "{}";
-        api.apply_boot_mute(config);
+        api.apply_saved_settings();
         REQUIRE_FALSE(hardware.snapshot().sinks.front().muted);
         REQUIRE(hardware.snapshot().sinks.back().muted);
     }
     SECTION("Advanced applies both preferences but leaves later manual changes alone") {
         std::ofstream(config) << "{}";
-        api.apply_boot_mute(config);
+        api.apply_saved_settings();
         REQUIRE(hardware.snapshot().sinks.front().muted);
         REQUIRE_FALSE(hardware.snapshot().sinks.back().muted);
         REQUIRE(hardware.set_sink_mute(audio.sinks.front().name, false));
-        api.apply_boot_mute(config);
+        api.apply_saved_settings();
         REQUIRE_FALSE(hardware.snapshot().sinks.front().muted);
     }
 }

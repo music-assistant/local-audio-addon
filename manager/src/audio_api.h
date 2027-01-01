@@ -8,6 +8,7 @@ struct AudioResponse {
     nlohmann::json body = nlohmann::json::object();
 };
 class AudioApi {
+    std::filesystem::path config_;
     DeviceStore store_;
     std::shared_ptr<LogStore> logs_;
     std::unique_ptr<IAudioBackend> backend_;
@@ -19,9 +20,9 @@ class AudioApi {
     AudioResponse update(bool cards, std::string_view key, std::string_view action,
                          const nlohmann::json& body);
 public:
-    AudioApi(std::filesystem::path dir, std::unique_ptr<IAudioBackend> backend,
+    AudioApi(std::filesystem::path config, std::unique_ptr<IAudioBackend> backend,
              bool mock, std::function<void()> changed, std::shared_ptr<LogStore> logs);
-    void apply_boot_mute(const std::filesystem::path& config);
+    void apply_saved_settings();
     AudioResponse request(std::string_view method, std::string_view path, std::string_view body);
 };
 }
