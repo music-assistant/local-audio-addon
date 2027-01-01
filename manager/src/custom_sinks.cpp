@@ -244,12 +244,21 @@ Definitions CustomSinks::read(const AudioSnapshot& audio) const {
     return defs;
 }
 
-bool CustomSinks::load(const CustomSink& def) {
+bool CustomSinks::load(CustomSink& def) {
     auto index = backend_.load_module(def.module(), def.arguments());
     if (!index) return false;
     auto audio = backend_.snapshot();
     auto sink = live_sink(audio, def.name);
-    if (sink && sink->owner_module == *index && backend_.set_sink_volume(def.name, def.volume)) return true;
+    if (sink && sink->owner_module == *index) {
+        try {
+            auto limit = DeviceStore(path_.parent_path()).device(sink_id(audio, *sink)).max_volume;
+            def.volume = std::min(def.volume, limit);
+            if (backend_.set_sink_volume(def.name, def.volume)) return true;
+        } catch (...) {
+            backend_.unload_module(*index);
+            throw;
+        }
+    }
     backend_.unload_module(*index);
     return false;
 }
@@ -272,12 +281,15 @@ void CustomSinks::restore(AudioSnapshot& audio, LogStore& logs) {
 
 bool CustomSinks::volume(const AudioSnapshot& audio, Definitions& defs, const std::string& name, int value) {
     auto sink = live_sink(audio, name);
-    if (!sink || !defs.at(name).owns(*sink) || !backend_.set_sink_volume(name, value)) return false;
+    if (!sink || !defs.at(name).owns(*sink)) return false;
+    auto limit = DeviceStore(path_.parent_path()).device(sink_id(audio, *sink)).max_volume;
+    value = std::min(value, limit);
+    if (!backend_.set_sink_volume(name, value)) return false;
     defs.at(name).volume = value;
     try {
         save(path_, defs);
     } catch (...) {
-        backend_.set_sink_volume(name, std::min(sink->volume, 100u));
+        backend_.set_sink_volume(name, std::min(sink->volume, unsigned(limit)));
         throw;
     }
     return true;
@@ -317,7 +329,10 @@ unsigned CustomSinks::apply(const AudioSnapshot& audio, const Definitions& befor
             if (auto sink = live_sink(current, *it); sink && after.at(*it).owns(*sink))
                 backend_.unload_module(sink->owner_module);
         }
-        for (auto it = removed.rbegin(); it != removed.rend(); ++it) load(before.at(*it));
+        for (auto it = removed.rbegin(); it != removed.rend(); ++it) {
+            auto old = before.at(*it);
+            load(old);
+        }
         return 503u;
     };
     for (auto it = previous.rbegin(); it != previous.rend(); ++it) {
@@ -326,12 +341,12 @@ unsigned CustomSinks::apply(const AudioSnapshot& audio, const Definitions& befor
         if (!backend_.unload_module(sink->owner_module)) return rollback();
         removed.push_back(*it);
     }
-    for (const auto& name : order) {
-        if (!changed.contains(name)) continue;
-        if (!load(after.at(name))) return rollback();
-        added.push_back(name);
-    }
     try {
+        for (const auto& name : order) {
+            if (!changed.contains(name)) continue;
+            if (!load(after.at(name))) return rollback();
+            added.push_back(name);
+        }
         save(path_, after);
     } catch (...) {
         rollback();

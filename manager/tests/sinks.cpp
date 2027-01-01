@@ -15,6 +15,11 @@ struct Backend : MockAudioBackend {
     std::string target, channel;
     ToneResult result = ToneResult::Ok;
     size_t fail_at = 0;
+    std::vector<unsigned> writes;
+    bool set_sink_volume(const std::string& name, unsigned value) override {
+        writes.push_back(value);
+        return MockAudioBackend::set_sink_volume(name, value);
+    }
     std::optional<uint32_t> load_module(const std::string& module, const std::string& value) override {
         args.push_back(value);
         if (args.size() == fail_at) return {};
@@ -133,6 +138,21 @@ TEST_CASE_METHOD(Sinks, "Remap and combine dependencies reload in order and reje
     REQUIRE(caps["mono"]["bit_depths"] == caps[master]["bit_depths"]);
     REQUIRE(caps["b"]["inferred"] == true);
     REQUIRE(caps["a"]["rates"] == json::array({48000}));
+}
+
+TEST_CASE_METHOD(Sinks, "Custom volume writes and reloads never exceed the saved device limit") {
+    REQUIRE(post("remap", remap("desk")).status == 200);
+    auto device = api.request("GET", "/api/devices", "").body.back();
+    auto path = "/api/devices/" + device["key"].get<std::string>();
+    REQUIRE(api.request("PUT", path, R"({"max_volume":35})").status == 200);
+    hardware.writes.clear();
+    REQUIRE(post("desk/reload").status == 200);
+    REQUIRE(hardware.writes == std::vector<unsigned>{35});
+    auto result = api.request("PUT", "/api/sinks/desk/volume", R"({"volume":90})");
+    REQUIRE(result.status == 200);
+    REQUIRE(result.body["volume"] == 35);
+    REQUIRE(hardware.writes == std::vector<unsigned>{35, 35});
+    REQUIRE(list()["sinks"].front()["volume"] == 35);
 }
 
 TEST_CASE_METHOD(Sinks, "Colliding slave identities leave only the affected combine unavailable") {

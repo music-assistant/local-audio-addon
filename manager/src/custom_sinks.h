@@ -33,7 +33,7 @@ Capabilities capabilities(const Sink&, const AudioSnapshot&, const Definitions&,
 class CustomSinks {
     std::filesystem::path path_;
     IAudioBackend& backend_;
-    bool load(const CustomSink&);
+    bool load(CustomSink&);
 public:
     CustomSinks(const std::filesystem::path& dir, IAudioBackend& backend)
         : path_(dir / "custom-sinks.yaml"), backend_(backend) {}

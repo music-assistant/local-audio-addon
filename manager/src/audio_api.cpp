@@ -350,7 +350,7 @@ AudioResponse AudioApi::sinks(std::string_view method, std::string_view path, co
             auto value = integer(body.at("volume"), 0, 100);
             if (!store.volume(audio, after, name, value)) return {503};
             changed_();
-            return {200};
+            return {200, {{"volume", def.volume}}};
         }
         if (method == "DELETE" && action.empty()) after.erase(name);
         else if (method != "POST" || action != "/reload") return {405};
