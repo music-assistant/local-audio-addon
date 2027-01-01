@@ -131,9 +131,7 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
             for (const auto& sink : audio.sinks)
                 if (sink.card == card->index && !backend_->set_sink_mute(sink.name, muted)) return {503};
         } else {
-            auto& value = body.at("max_volume");
-            if (!value.is_number_integer()) return {400};
-            unsigned limit = std::clamp(value.get<double>(), 0.0, 100.0);
+            unsigned limit = integer(body.at("max_volume"), 0, 100);
             auto settings = store_.device(id);
             settings.max_volume = limit;
             for (const auto& sink : audio.sinks) {

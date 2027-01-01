@@ -112,7 +112,11 @@ TEST_CASE_METHOD(Fixture, "Ingress device settings, test tones and card controls
     REQUIRE(cards()[1]["boot_muted"] == "muted");
     REQUIRE(put(card + "/mute", R"({"muted":true})") == 200);
     REQUIRE(cards()[1]["muted"] == true);
-    REQUIRE(put(card + "/max-volume", R"({"max_volume":-5})") == 200);
+    REQUIRE(put(card + "/max-volume", R"({"max_volume":-5})") == 400);
+    REQUIRE(put(card + "/max-volume", R"({"max_volume":150})") == 400);
+    REQUIRE(put(card + "/max-volume", R"({"max_volume":1.5})") == 400);
+    REQUIRE(devices()[1]["max_volume"] == 80);
+    REQUIRE(put(card + "/max-volume", R"({"max_volume":0})") == 200);
     REQUIRE(devices()[1]["sink"]["volume"] == 0);
     REQUIRE(devices()[1]["max_volume"] == 0);
     REQUIRE(put(card + "/profile", R"({"profile_name":"off"})") == 200);

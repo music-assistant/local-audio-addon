@@ -109,9 +109,7 @@ public:
         if (main_.loop && pa_threaded_mainloop_start(main_.loop) == 0) {
             started_ = true;
             Lock lock(main_);
-            context_ = pa_context_new(pa_threaded_mainloop_get_api(main_.loop), "local-audio-manager");
-            if (context_ && connect(lock)) return;
-            disconnect();
+            if (ensure_connected(lock)) return;
         }
         warn();
     }
@@ -127,7 +125,7 @@ public:
 
     AudioSnapshot snapshot() override {
         Lock lock(main_);
-        if (!ready()) return {};
+        if (!ensure_connected(lock)) return {};
         List<Card> cards;
         List<Sink> sinks;
         List<Source> sources;
@@ -143,20 +141,20 @@ public:
     bool set_card_profile(const std::string& card, const std::string& profile) override {
         Lock lock(main_);
         bool ok = false;
-        return ready() && wait(lock, pa_context_set_card_profile_by_name(
+        return ensure_connected(lock) && wait(lock, pa_context_set_card_profile_by_name(
             context_, card.c_str(), profile.c_str(), success, &ok)) && ok;
     }
 
     bool set_sink_mute(const std::string& sink, bool muted) override {
         Lock lock(main_);
         bool ok = false;
-        return ready() && wait(lock, pa_context_set_sink_mute_by_name(
+        return ensure_connected(lock) && wait(lock, pa_context_set_sink_mute_by_name(
             context_, sink.c_str(), muted, success, &ok)) && ok;
     }
 
     bool set_sink_volume(const std::string& sink, unsigned percent) override {
         Lock lock(main_);
-        if (!ready() || percent > 100) return false;
+        if (percent > 100 || !ensure_connected(lock)) return false;
         List<Sink> result;
         if (!wait(lock, pa_context_get_sink_info_by_name(
                 context_, sink.c_str(), collect<pa_sink_info, Sink>, &result))
@@ -171,7 +169,7 @@ public:
     bool suspend_sink(const std::string& sink, bool suspended) override {
         Lock lock(main_);
         bool ok = false;
-        return ready() && wait(lock, pa_context_suspend_sink_by_name(
+        return ensure_connected(lock) && wait(lock, pa_context_suspend_sink_by_name(
             context_, sink.c_str(), suspended, success, &ok)) && ok;
     }
 
@@ -190,34 +188,33 @@ public:
         }
 
         Lock lock(main_);
-        if (!ready() || tones_.contains(sink.name)) return false;
+        if (!ensure_connected(lock) || tones_.contains(sink.name)) return false;
         const pa_sample_spec spec{PA_SAMPLE_S16NE, 44100, 1};
         auto stream = pa_stream_new(context_, "Speaker test", &spec, &map);
         if (!stream) return false;
-        auto& playing = tones_.emplace(sink.name, Playback{this, sink.name, stream}).first->second;
+        auto& playing = tones_.emplace(sink.name,
+            Playback{this, sink.name, stream, std::move(pcm)}).first->second;
         pa_stream_set_state_callback(stream, [](pa_stream*, void* data) {
             static_cast<PulseAudioBackend*>(data)->wake_.notify_all();
         }, this);
         constexpr auto flags = static_cast<pa_stream_flags_t>(
             PA_STREAM_NO_REMIX_CHANNELS | PA_STREAM_DONT_MOVE);
-        if (pa_stream_connect_playback(stream, sink.name.c_str(), nullptr, flags, nullptr, nullptr) < 0
+        auto target = static_cast<uint32_t>(pa_usec_to_bytes(200 * PA_USEC_PER_MSEC, &spec));
+        const pa_buffer_attr buffer{UINT32_MAX, target, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+        if (pa_stream_connect_playback(stream, sink.name.c_str(), &buffer, flags, nullptr, nullptr) < 0
             || !wake_.wait_for(lock, 1s, [&] {
                 return pa_stream_get_state(stream) != PA_STREAM_CREATING;
             })
             || pa_stream_get_state(stream) != PA_STREAM_READY
             || text(pa_stream_get_device_name(stream)) != sink.name
-            || !pa_channel_map_equal(pa_stream_get_channel_map(stream), &map)
-            || pa_stream_write(stream, pcm.data(), pcm.size() * sizeof(int16_t),
-                               nullptr, 0, PA_SEEK_RELATIVE) < 0) {
+            || !pa_channel_map_equal(pa_stream_get_channel_map(stream), &map)) {
             finish(playing);
             return false;
         }
         pa_stream_set_state_callback(stream, nullptr, nullptr);
-        playing.drain = pa_stream_drain(stream, [](pa_stream*, int, void* data) {
+        pa_stream_set_write_callback(stream, [](pa_stream*, size_t bytes, void* data) {
             auto& playback = *static_cast<Playback*>(data);
-            pa_operation_unref(playback.drain);
-            playback.drain = nullptr;
-            playback.owner->finish(playback);
+            if (!feed(playback, bytes)) playback.owner->finish(playback);
         }, &playing);
         playing.timeout = pa_context_rttime_new(context_,
             pa_rtclock_now() + (tone.duration_ms + 2000) * PA_USEC_PER_MSEC,
@@ -225,7 +222,8 @@ public:
                 auto& playback = *static_cast<Playback*>(data);
                 playback.owner->finish(playback);
             }, &playing);
-        if (!playing.drain || !playing.timeout) {
+        // READY may have delivered the first writable notification before we installed the callback.
+        if (!playing.timeout || !feed(playing, pa_stream_writable_size(stream))) {
             finish(playing);
             return false;
         }
@@ -237,9 +235,29 @@ private:
         PulseAudioBackend* owner;
         std::string sink;
         pa_stream* stream;
+        std::vector<int16_t> pcm;
+        size_t offset = 0;
         pa_operation* drain = nullptr;
         pa_time_event* timeout = nullptr;
     };
+
+    static bool feed(Playback& playing, size_t bytes) {
+        if (bytes == size_t(-1)) return false;
+        auto count = std::min(bytes / sizeof(int16_t), playing.pcm.size() - playing.offset);
+        if (!count) return true;
+        if (pa_stream_write(playing.stream, playing.pcm.data() + playing.offset,
+                            count * sizeof(int16_t), nullptr, 0, PA_SEEK_RELATIVE) < 0) return false;
+        playing.offset += count;
+        if (playing.offset < playing.pcm.size()) return true;
+        pa_stream_set_write_callback(playing.stream, nullptr, nullptr);
+        playing.drain = pa_stream_drain(playing.stream, [](pa_stream*, int, void* data) {
+            auto& playback = *static_cast<Playback*>(data);
+            pa_operation_unref(playback.drain);
+            playback.drain = nullptr;
+            playback.owner->finish(playback);
+        }, &playing);
+        return playing.drain != nullptr;
+    }
 
     void finish(Playback& playing) {
         if (playing.timeout) pa_threaded_mainloop_get_api(main_.loop)->time_free(playing.timeout);
@@ -248,6 +266,7 @@ private:
             pa_operation_unref(playing.drain);
         }
         pa_stream_set_state_callback(playing.stream, nullptr, nullptr);
+        pa_stream_set_write_callback(playing.stream, nullptr, nullptr);
         pa_stream_disconnect(playing.stream);
         pa_stream_unref(playing.stream);
         tones_.erase(playing.sink);
@@ -287,12 +306,33 @@ private:
         if (logs_) logs_->append({{}, "warn", "audio", "manager", "PulseAudio unavailable"});
     }
 
+    // Retry only at operation boundaries, never from a callback or an in-flight wait.
+    bool ensure_connected(Lock& lock) {
+        if (ready()) return true;
+        if (!started_ || std::chrono::steady_clock::now() < retry_at_) return false;
+        disconnect();
+        context_ = pa_context_new(pa_threaded_mainloop_get_api(main_.loop), "local-audio-manager");
+        if (!context_ || !connect(lock)) {
+            disconnect();
+            retry_at_ = std::chrono::steady_clock::now() + retry_delay_;
+            retry_delay_ = std::min(30s, retry_delay_ * 2);
+            return false;
+        }
+        if (retry_at_ != std::chrono::steady_clock::time_point{}) {
+            if (logs_) logs_->append({{}, "info", "audio", "manager", "PulseAudio reconnected"});
+            debounce();
+        }
+        retry_delay_ = 5s;
+        return true;
+    }
+
     bool connect(Lock& lock) {
         pa_context_set_state_callback(context_, [](pa_context* context, void* data) {
             auto& self = *static_cast<PulseAudioBackend*>(data);
             self.wake_.notify_all();
             if (self.subscribed_ && !PA_CONTEXT_IS_GOOD(pa_context_get_state(context))) {
                 self.subscribed_ = false;
+                self.retry_at_ = std::chrono::steady_clock::now() + self.retry_delay_;
                 self.debounce();
                 boost::asio::post(self.io_, [logs = self.logs_] {
                     if (logs) logs->append({{}, "warn", "audio", "manager", "PulseAudio disconnected"});
@@ -319,6 +359,7 @@ private:
     void disconnect() {
         if (!context_) return;
         if (event_) pa_threaded_mainloop_get_api(main_.loop)->time_free(event_);
+        event_ = nullptr;
         while (!tones_.empty()) finish(tones_.begin()->second);
         pa_context_set_state_callback(context_, nullptr, nullptr);
         pa_context_set_subscribe_callback(context_, nullptr, nullptr);
@@ -333,6 +374,8 @@ private:
     Mainloop main_;
     std::condition_variable_any wake_;
     bool started_ = false, subscribed_ = false;
+    std::chrono::steady_clock::time_point retry_at_{};
+    std::chrono::seconds retry_delay_ = 5s;
     pa_context* context_ = nullptr;
     pa_time_event* event_ = nullptr;
     std::map<std::string, Playback> tones_;
