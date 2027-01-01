@@ -140,6 +140,9 @@ sendspin::read_options() {
         # sink, so libpulse still plays to the client.conf default-sink the Audio
         # panel sets.
         : "${SENDSPIN_OUTPUT:=pulse}"
+        WEB_HOST=0.0.0.0
+    else
+        : "${WEB_HOST:=127.0.0.1}"
     fi
 
     # A fixed name rather than the host's: `homeassistant` said nothing about

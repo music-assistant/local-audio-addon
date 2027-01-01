@@ -34,6 +34,7 @@ ConfigPaths ConfigPaths::parse(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string arg(argv[i]);
         if (arg == "--ingress-only") config.ingress_only = true;
+        else if (arg == "--optional-http") config.optional_http = true;
         else if (arg == "--mock-hardware") config.mock_hardware = true;
         else if (++i == argc) throw std::invalid_argument("Missing value: " + arg);
         else if (arg == "--listen-host") config.host = argv[i];

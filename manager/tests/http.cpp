@@ -6,7 +6,6 @@
 #include <future>
 #include <thread>
 #include <zlib.h>
-#include <yaml-cpp/yaml.h>
 
 namespace asio = boost::asio;
 namespace beast = boost::beast;
@@ -51,7 +50,7 @@ struct Fixture {
     }
 };
 
-TEST_CASE_METHOD(Fixture, "Players and promotion obey ingress and method checks") {
+TEST_CASE_METHOD(Fixture, "Player API is read-only even for ingress clients") {
     REQUIRE(json::parse(get("/api/players").body()).empty());
     asio::post(io, [this] {
         manager::ManagedProcessSpec spec;
@@ -66,12 +65,11 @@ TEST_CASE_METHOD(Fixture, "Players and promotion obey ingress and method checks"
     REQUIRE(players[0]["pid"] > 0);
     REQUIRE(json::parse(get("/api/status").body())["players_count"] == 1);
     REQUIRE(get("/api/players", false, http::verb::post).result_int() == 405);
-    REQUIRE(get("/api/mode/promote").result_int() == 405);
+    REQUIRE(get("/api/mode/promote").result_int() == 404);
     REQUIRE(get("/api/mode/promote", true, http::verb::post).result_int() == 403);
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 405);
     REQUIRE(json::parse(get("/api/status").body())["mode"] == "basic");
-    auto promoted = get("/api/mode/promote", false, http::verb::post);
-    REQUIRE(json::parse(promoted.body())["mode"] == "advanced");
-    REQUIRE(YAML::LoadFile(std::string(data) + "/advanced/config.yaml")["advanced_mode"].as<bool>());
+    REQUIRE_FALSE(std::filesystem::exists(std::filesystem::path(data) / "advanced/config.yaml"));
 }
 
 TEST_CASE("Dual-stack ingress checks the mapped IPv4 address") {

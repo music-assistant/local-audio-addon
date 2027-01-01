@@ -213,23 +213,6 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
         auto split = target.find('?');
         auto path = target.substr(0, split);
         if (forbidden) response.result(http::status::forbidden);
-        else if (path == "/api/mode/promote") {
-            if (request.method() != http::verb::post)
-                response.result(http::status::method_not_allowed);
-            else {
-                try {
-                    if (!AtomicYaml::advanced(config_.config())) {
-                        YAML::Node node;
-                        node["advanced_mode"] = true;
-                        AtomicYaml::write(config_.config(), node);
-                    }
-                    response.body() = status().dump();
-                } catch (const std::exception& error) {
-                    logs_->append({{}, "error", "config", "manager", error.what()});
-                    response.result(http::status::internal_server_error);
-                }
-            }
-        }
         else if (request.method() != http::verb::get) response.result(http::status::method_not_allowed);
         else if (ws::is_upgrade(request) && (path == "/ws/status" || path == "/ws/logs")) {
             stream.expires_never();

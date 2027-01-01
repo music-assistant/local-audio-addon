@@ -102,7 +102,7 @@ else
 fi
 
 manager_args=(
-    --listen-host 0.0.0.0 --listen-port "${manager_port}"
+    --listen-host "${WEB_HOST}" --listen-port "${manager_port}"
     --basic-player-bin /usr/bin/sendspin-cli
     --basic-conf "${SENDSPIN_CONF}"
     --basic-state-dir "${SENDSPIN_STATE_DIR}"
@@ -110,6 +110,8 @@ manager_args=(
 )
 if [ -n "${SUPERVISOR_TOKEN:-}" ]; then
     manager_args+=(--ingress-only)
+else
+    manager_args+=(--optional-http)
 fi
 if [ -n "${SENDSPIN_USER_ID}" ]; then
     uid=$((10#${SENDSPIN_USER_ID}))
@@ -120,5 +122,5 @@ if [ -n "${SENDSPIN_USER_ID}" ]; then
         --basic-groups "${groups}" --basic-home "${SENDSPIN_USER_HOME}")
 fi
 
-unset SUPERVISOR_TOKEN WEB_PORT
+unset SUPERVISOR_TOKEN WEB_HOST WEB_PORT
 exec /usr/bin/local-audio-manager "${manager_args[@]}"
