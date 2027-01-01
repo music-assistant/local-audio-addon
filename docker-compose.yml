@@ -32,6 +32,11 @@ services:
       # configured `auth-anonymous=1`.
       # - /run/user/1000/pulse/native:/run/pulse/native
       # - ${HOME}/.config/pulse/cookie:/root/.config/pulse/cookie:ro
+      # Optional legacy sink import: pair this mount with DEFAULT_PA_PATH
+      # below. A read-only mount leaves the original entries active; disable
+      # them manually after import. HAOS does not mount the host's default.pa.
+      # Scan and import require ingress; standalone Compose still returns 403.
+      # - /etc/pulse/default.pa:/host/pulse/default.pa:ro
       # Native PipeWire output. The same shape, for a host running PipeWire; use
       # `pipewire` or `pipewire:<node>`. It reaches the same server `pulse` does
       # through pipewire-pulse; what it adds is that only a native client can
@@ -61,6 +66,7 @@ services:
       # alternative to PIPEWIRE_REMOTE is in the mount comment above.
       # PULSE_SERVER: unix:/run/pulse/native
       # PULSE_COOKIE: /root/.config/pulse/cookie
+      # DEFAULT_PA_PATH: /host/pulse/default.pa
       # PIPEWIRE_REMOTE: /run/pipewire-0
       # SENDSPIN_LOG_LEVEL: info
       # How much audio the output keeps buffered, 10 to 2000 milliseconds. Left

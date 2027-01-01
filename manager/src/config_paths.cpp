@@ -25,6 +25,7 @@ ConfigPaths ConfigPaths::parse(int argc, char** argv) {
     auto& basic = config.basic;
     basic.id = basic.name = "basic";
     bool explicit_port = false;
+    if (auto path = std::getenv("DEFAULT_PA_PATH"); path && *path) config.default_pa = path;
     if (auto value = std::getenv("MOCK_HARDWARE")) {
         std::string_view flag(value);
         if (flag == "true" || flag == "1") config.mock_hardware = true;
@@ -43,6 +44,7 @@ ConfigPaths ConfigPaths::parse(int argc, char** argv) {
             explicit_port = true;
         }
         else if (arg == "--data-dir") config.data = argv[i];
+        else if (arg == "--default-pa-path") config.default_pa = argv[i];
         else if (arg == "--run-dir") config.run = argv[i];
         else if (arg == "--basic-player-bin") basic.executable = argv[i];
         else if (arg == "--basic-conf") config.basic_conf = argv[i];

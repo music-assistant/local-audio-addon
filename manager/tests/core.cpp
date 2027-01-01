@@ -42,6 +42,12 @@ TEST_CASE("A busy optional HTTP port and an old advanced marker do not prevent p
     REQUIRE(WEXITSTATUS(status) == expected);
 }
 
+TEST_CASE("The manager accepts a mounted default.pa path") {
+    char app[] = "manager", flag[] = "--default-pa-path", file[] = "/host/pulse/default.pa";
+    char* args[] = {app, flag, file};
+    REQUIRE(ConfigPaths::parse(3, args).default_pa == file);
+}
+
 TEST_CASE("Replacing YAML publishes a new inode with private permissions") {
     TempDir dir;
     ConfigPaths paths;

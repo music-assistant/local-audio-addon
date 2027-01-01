@@ -22,7 +22,9 @@ struct HttpFixture {
     char data[32] = "/tmp/manager-http-XXXXXX";
     std::shared_ptr<manager::ProcessSupervisor> supervisor =
         std::make_shared<manager::ProcessSupervisor>(io, logs, [](int) {});
-    manager::HttpServer server{io, {.port = 0, .data = mkdtemp(data), .ingress_only = Ingress,
+    manager::HttpServer server{io, {.port = 0, .data = mkdtemp(data),
+                                    .default_pa = std::filesystem::path(data) / "legacy.pa",
+                                    .ingress_only = Ingress,
                                     .mock_hardware = true}, logs, supervisor};
     tcp::endpoint endpoint{asio::ip::address_v4::loopback(), server.port()};
     std::jthread worker{[this] { io.run(); }};
@@ -63,6 +65,15 @@ TEST_CASE_METHOD(Standalone, "Standalone denies custom sink mutations and legacy
         REQUIRE(get(std::string("/api/sinks/") + path, false, http::verb::post).result_int() == 403);
     REQUIRE(get("/api/sinks/desk/volume", false, http::verb::put).result_int() == 403);
     REQUIRE(get("/api/sinks/desk", false, http::verb::delete_).result_int() == 403);
+}
+
+TEST_CASE_METHOD(Fixture, "Ingress scans the configured legacy file, not the container default") {
+    REQUIRE(get("/api/sinks/import/scan").result_int() == 404);
+    std::ofstream(std::filesystem::path(data) / "legacy.pa")
+        << "load-module module-combine-sink sink_name=rooms slaves=left,right\n";
+    auto result = get("/api/sinks/import/scan");
+    REQUIRE(result.result_int() == 200);
+    REQUIRE(json::parse(result.body())["sinks"].front()["name"] == "rooms");
 }
 
 TEST_CASE_METHOD(Fixture, "Ingress manages live sinks only in Advanced Mode") {
