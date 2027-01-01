@@ -103,6 +103,30 @@ TEST_CASE("Supervisor drains both pipes, reaps children and propagates failures"
         REQUIRE(logs->recent({"", "player", "Desk"}).size() == 1);
         REQUIRE(logs->recent({"", "player", "last error"}).size() == 1);
     }
+    SECTION("a signal restarts the basic player after a short delay") {
+        spec.executable = "/bin/sleep";
+        spec.args = {"10"};
+        supervisor.start(spec);
+        auto pid = supervisor.players().at(0).at("pid").get<pid_t>();
+        REQUIRE(pid > 0);
+        REQUIRE(kill(pid, SIGKILL) == 0);
+        io.run_for(300ms);
+        REQUIRE_FALSE(supervisor.players().at(0).at("running").get<bool>());
+        io.run_for(1s);
+        auto restarted = supervisor.players().at(0);
+        REQUIRE(restarted.at("running") == true);
+        REQUIRE(restarted.at("pid") != pid);
+        REQUIRE(result == -1);
+        supervisor.stop_all();
+        io.run_for(2s);
+        REQUIRE(result == 0);
+    }
+    SECTION("an explicit exit with a signal-like code is still fatal") {
+        spec.args = {"-c", "exit 137"};
+        supervisor.start(spec);
+        io.run_for(2s);
+        REQUIRE(result == 137);
+    }
     SECTION("restart waits five seconds and stop cancels the next retry") {
         spec.restart_policy = RestartPolicy::ExponentialBackoff;
         supervisor.start(spec);

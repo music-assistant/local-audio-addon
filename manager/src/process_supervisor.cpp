@@ -22,6 +22,7 @@ struct ProcessSupervisor::Child {
     std::chrono::seconds backoff = 5s;
     pid_t pid{};
     std::optional<int> exit_code;
+    bool signaled{};
     PlayerStatusKv status;
     unsigned pipes{};
     bool querying{};
@@ -110,6 +111,7 @@ void ProcessSupervisor::spawn(Child& child) {
     if (pid < 0) throw std::system_error(errno, std::generic_category(), "fork");
     if (!pid) launch(child.spec, out.native_handle(), err.native_handle());
     child.pid = pid;
+    child.querying = false;
     child.pipes = 2;
     child.status = {};
     for (auto pipe : {&child.out, &child.err}) {
@@ -136,7 +138,8 @@ void ProcessSupervisor::reap() {
                 auto& child = *ptr;
                 if (child.pid != pid) continue;
                 child.pid = 0;
-                child.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+                child.signaled = WIFSIGNALED(status);
+                child.exit_code = child.signaled ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
                 child.poll.cancel();
                 child.status.connected = false;
                 if (!child.pipes) finished(child);
@@ -160,11 +163,16 @@ void ProcessSupervisor::finished(Child& child) {
     child.drain.cancel();
     if (stopping_) return check_stopped();
     if (child.spec.restart_policy == RestartPolicy::ExitOnFailure) {
-        result_ = *child.exit_code;
-        return stop_all();
+        if (!child.signaled) {
+            result_ = *child.exit_code;
+            return stop_all();
+        }
+        // Match s6: a signal restarts the player, a configuration error does not.
+        child.restart.expires_after(1s);
+    } else {
+        child.restart.expires_after(child.backoff);
+        child.backoff = std::min(60s, child.backoff * 2);
     }
-    child.restart.expires_after(child.backoff);
-    child.backoff = std::min(60s, child.backoff * 2);
     child.restart.async_wait([this, &child](boost::system::error_code ec) {
         if (!ec && !stopping_) spawn(child);
     });
@@ -208,9 +216,9 @@ void ProcessSupervisor::poll(Child& child, std::chrono::milliseconds delay) {
         if (ec || stopping_ || !child.pid || child.querying) return;
         child.querying = true;
         asio::co_spawn(io_, ControlSocket::query_status_kv(child.spec.control_socket),
-            [this, &child](std::exception_ptr error, PlayerStatusKv status) {
+            [this, &child, pid = child.pid](std::exception_ptr error, PlayerStatusKv status) {
+                if (child.pid != pid || stopping_) return;
                 child.querying = false;
-                if (!child.pid || stopping_) return;
                 if (!error) child.status = std::move(status);
                 else child.status.connected = false;
                 poll(child, viewers_ ? 1s : 5s);
