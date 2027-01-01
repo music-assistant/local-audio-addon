@@ -113,7 +113,6 @@ void AudioApi::apply_saved_settings() try {
 }
 
 bool AudioApi::apply_card_limit(const AudioSnapshot& audio, uint32_t card, int limit) {
-    if (!AtomicYaml::advanced(config_)) return true;
     bool ok = true;
     for (const auto& sink : audio.sinks) {
         if (sink.card != card) continue;
@@ -131,6 +130,8 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
             logs_->append({{}, "error", "audio", "manager", "Test tone unavailable: no audio snapshot"});
         return {503};
     }
+    const bool saving_limit = body.contains("max_volume");
+    const bool enforce = (saving_limit || action == "profile") && AtomicYaml::advanced(config_);
     if (!cards) {
         auto sink = std::ranges::find_if(audio.sinks, [&](const Sink& s) {
             return sink_id(audio, s).key == key;
@@ -160,9 +161,9 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
         settings.alias = body.value("alias", settings.alias);
         if (settings.alias.size() > 128 || settings.alias.find('\0') != std::string::npos) return {400};
         settings.hidden = body.value("hidden", settings.hidden);
-        if (body.contains("max_volume")) {
+        if (saving_limit) {
             settings.max_volume = integer(body.at("max_volume"), 0, 100);
-            if (AtomicYaml::advanced(config_) &&
+            if (enforce &&
                 !apply_limit(*backend_, *sink, card_settings(store_, audio, *sink).max_volume,
                              settings.max_volume)) return {503};
         }
@@ -188,12 +189,12 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
                 if (p == card->profiles.end() || !p->available) return {400};
                 if (!backend_->set_card_profile(card->name, profile)) return {503};
                 auto updated = backend_->snapshot();
-                if (!updated.available || !apply_card_limit(updated, card->index, settings.max_volume))
-                    return {503};
+                if (!updated.available) return {503};
+                if (enforce && !apply_card_limit(updated, card->index, settings.max_volume)) return {503};
                 settings.profile_name = profile;
             } else if (action == "max-volume") {
                 settings.max_volume = integer(body.at("max_volume"), 0, 100);
-                if (!apply_card_limit(audio, card->index, settings.max_volume)) return {503};
+                if (enforce && !apply_card_limit(audio, card->index, settings.max_volume)) return {503};
             } else {
                 auto boot = body.at("boot_muted").get<std::string>();
                 if (boot != "unset" && boot != "muted" && boot != "unmuted") return {400};
@@ -204,6 +205,7 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
         }
     }
     changed_();
+    if (saving_limit) return {200, {{"enforced", enforce}}};
     return {200};
 }
 

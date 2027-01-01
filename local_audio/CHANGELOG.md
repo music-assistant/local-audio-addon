@@ -4,7 +4,9 @@
 
 - The manager now lists audio devices and card profiles. Home Assistant
   ingress clients can identify speaker channels with test tones, switch
-  profiles, and save device names and volume limits.
+  profiles, and save device names and volume limits. Saved limits take
+  effect once Advanced Mode is enabled. Basic Mode leaves shared Home
+  Assistant audio volumes unchanged.
 
 ## 0.4.0
 

@@ -70,6 +70,26 @@ TEST_CASE_METHOD(Standalone, "Standalone audio discovery is read-only even with 
     REQUIRE_FALSE(std::filesystem::exists(std::filesystem::path(data) / "advanced"));
 }
 
+TEST_CASE_METHOD(Fixture, "Saving card and device limits reports whether they are enforced") {
+    bool advanced = false;
+    SECTION("Basic saves limits without changing the volume") {}
+    SECTION("Advanced enforces limits immediately") {
+        auto dir = std::filesystem::path(data) / "advanced";
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "config.yaml") << "{}";
+        advanced = true;
+    }
+    auto devices = [&] { return json::parse(get("/api/devices").body()); };
+    auto key = devices().front()["key"].get<std::string>();
+    for (const auto& path : {"/api/cards/" + key + "/max-volume", "/api/devices/" + key}) {
+        auto response = get(path, false, http::verb::put, R"({"max_volume":30})");
+        REQUIRE(response.result_int() == 200);
+        REQUIRE(json::parse(response.body()).at("enforced") == advanced);
+    }
+    REQUIRE(devices().front()["max_volume"] == 30);
+    REQUIRE(devices().front()["sink"]["volume"] == (advanced ? 30 : 75));
+}
+
 TEST_CASE_METHOD(Fixture, "Ingress device settings, test tones and card controls") {
     auto advanced = std::filesystem::path(data) / "advanced";
     std::filesystem::create_directories(advanced);
