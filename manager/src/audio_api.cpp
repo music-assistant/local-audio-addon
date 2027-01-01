@@ -76,6 +76,10 @@ static bool fields(const json& body, std::initializer_list<std::string_view> all
     return true;
 }
 
+static bool apply_limit(IAudioBackend& backend, const Sink& sink, unsigned limit) {
+    return sink.volume <= limit || backend.set_sink_volume(sink.name, limit);
+}
+
 AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_view action,
                                const json& body) {
     auto audio = backend_->snapshot();
@@ -104,7 +108,10 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
         settings.alias = body.value("alias", settings.alias);
         if (settings.alias.size() > 128 || settings.alias.find('\0') != std::string::npos) return {400};
         settings.hidden = body.value("hidden", settings.hidden);
-        if (body.contains("max_volume")) settings.max_volume = integer(body.at("max_volume"), 0, 100);
+        if (body.contains("max_volume")) {
+            settings.max_volume = integer(body.at("max_volume"), 0, 100);
+            if (!apply_limit(*backend_, *sink, settings.max_volume)) return {503};
+        }
         settings.last_known_sink = sink->name;
         store_.save_device(id, settings);
     } else {
@@ -122,6 +129,14 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
                 auto p = std::ranges::find(card->profiles, profile, &Profile::name);
                 if (p == card->profiles.end() || !p->available) return {400};
                 if (!backend_->set_card_profile(card->name, profile)) return {503};
+                auto updated = backend_->snapshot();
+                if (!updated.available) return {503};
+                auto card_limit = store_.device(id).max_volume;
+                for (const auto& sink : updated.sinks) {
+                    if (sink.card != card->index) continue;
+                    auto device_limit = store_.device(sink_id(updated, sink)).max_volume;
+                    if (!apply_limit(*backend_, sink, std::min(card_limit, device_limit))) return {503};
+                }
                 settings.profile_name = profile;
             } else {
                 auto boot = body.at("boot_muted").get<std::string>();
@@ -140,7 +155,7 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
             settings.max_volume = limit;
             for (const auto& sink : audio.sinks) {
                 if (sink.card != card->index) continue;
-                if (sink.volume > limit && !backend_->set_sink_volume(sink.name, limit)) return {503};
+                if (!apply_limit(*backend_, sink, limit)) return {503};
                 settings.last_known_sink = sink.name;
                 auto target = sink_id(audio, sink);
                 if (target.key != id.key) {

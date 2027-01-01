@@ -100,13 +100,15 @@ TEST_CASE_METHOD(Fixture, "Ingress device settings, test tones and card controls
     socket.handshake("localhost", "/ws/status");
     beast::flat_buffer initial, event;
     socket.read(initial);
-    REQUIRE(put(device, R"({"alias":"Den","hidden":true,"max_volume":80})") == 200);
+    REQUIRE(put(device, R"({"alias":"Den","hidden":true,"max_volume":45})") == 200);
+    REQUIRE(devices()[1]["sink"]["volume"] == 45);
     socket.read(event);
     REQUIRE(json::parse(beast::buffers_to_string(event.data()))["type"] == "devices_changed");
     socket.close(ws::close_code::normal);
     REQUIRE(put(card + "/boot-mute", R"({"boot_muted":"muted"})") == 200);
     REQUIRE(put(card + "/profile", R"({"profile_name":"output:analog-surround-51"})") == 200);
     REQUIRE(devices()[1]["capabilities"]["channels"] == 6);
+    REQUIRE(devices()[1]["sink"]["volume"] == 45);
     REQUIRE(devices()[1]["alias"] == "Den");
     REQUIRE(devices()[1]["hidden"] == true);
     REQUIRE(cards()[1]["boot_muted"] == "muted");
@@ -115,13 +117,15 @@ TEST_CASE_METHOD(Fixture, "Ingress device settings, test tones and card controls
     REQUIRE(put(card + "/max-volume", R"({"max_volume":-5})") == 400);
     REQUIRE(put(card + "/max-volume", R"({"max_volume":150})") == 400);
     REQUIRE(put(card + "/max-volume", R"({"max_volume":1.5})") == 400);
-    REQUIRE(devices()[1]["max_volume"] == 80);
+    REQUIRE(devices()[1]["max_volume"] == 45);
     REQUIRE(put(card + "/max-volume", R"({"max_volume":0})") == 200);
     REQUIRE(devices()[1]["sink"]["volume"] == 0);
     REQUIRE(devices()[1]["max_volume"] == 0);
     REQUIRE(put(card + "/profile", R"({"profile_name":"off"})") == 200);
     REQUIRE(cards()[1]["off"] == true);
     REQUIRE(devices().size() == 1);
+    REQUIRE(put(card + "/profile", R"({"profile_name":"output:analog-stereo"})") == 200);
+    REQUIRE(devices()[1]["sink"]["volume"] == 0);
 }
 
 TEST_CASE_METHOD(Fixture, "Player API is read-only even for ingress clients") {
