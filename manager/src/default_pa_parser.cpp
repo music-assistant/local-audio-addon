@@ -52,12 +52,14 @@ std::string contents(const std::filesystem::path& path) {
 }
 }
 
-std::optional<CustomSink> parse_module(const std::string& module, std::string_view args) try {
+std::optional<CustomSink> parse_module(const std::string& module, std::string_view args,
+                                      std::string* unsupported) try {
     if (module != "module-remap-sink" && module != "module-combine-sink") return {};
     auto fields = parse_args(args);
     CustomSink sink;
     sink.name = fields["sink_name"];
-    sink.description = parse_args(fields["sink_properties"])["device.description"];
+    auto properties = parse_args(fields["sink_properties"]);
+    sink.description = properties["device.description"];
     if (module == "module-remap-sink") {
         sink.master = fields["master"];
         sink.master_channels = split(fields["master_channel_map"]);
@@ -71,6 +73,16 @@ std::optional<CustomSink> parse_module(const std::string& module, std::string_vi
     sink.validate();
     if (fields.contains("channels") && fields["channels"] != std::to_string(sink.channels().size())) return {};
     if (fields.contains("channel_map") && split(fields["channel_map"]) != sink.channels()) return {};
+    // Keep unsupported entries in the dependency graph, but never re-create them lossily.
+    for (auto key : {"sink_name", "sink_properties", "channels", "channel_map"}) fields.erase(key);
+    if (sink.remap()) {
+        for (auto key : {"master", "master_channel_map", "remix"}) fields.erase(key);
+    } else fields.erase("slaves");
+    properties.erase("device.description");
+    if (!fields.empty() || !properties.empty()) {
+        if (!unsupported) return {};
+        *unsupported = !fields.empty() ? fields.begin()->first : "sink_properties." + properties.begin()->first;
+    }
     return sink;
 } catch (const std::invalid_argument&) {
     return {};
@@ -94,8 +106,11 @@ DefaultPa::DefaultPa(const std::filesystem::path& path) : path_(path), text_(con
         command >> verb >> module;
         std::getline(command, args);
         if (verb == "load-module") {
-            if (auto sink = parse_module(module, args); sink && sinks.emplace(sink->name, *sink).second)
+            std::string option;
+            if (auto sink = parse_module(module, args, &option); sink && sinks.emplace(sink->name, *sink).second) {
+                if (!option.empty()) unsupported[sink->name] = option;
                 for (auto i = first; i < number; ++i) lines_[i] = sink->name;
+            }
         }
         first = number;
     }

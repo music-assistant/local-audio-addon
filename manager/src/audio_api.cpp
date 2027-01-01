@@ -240,6 +240,8 @@ AudioResponse AudioApi::sinks(std::string_view method, std::string_view path, co
             for (const auto& [name, def] : legacy->sinks) {
                 auto item = describe(def);
                 item["already_present"] = before.contains(name);
+                item["importable"] = !legacy->unsupported.contains(name);
+                if (legacy->unsupported.contains(name)) item["unsupported_option"] = legacy->unsupported.at(name);
                 items.push_back(item);
             }
             return {200, {{"sinks", items}}};
@@ -318,6 +320,8 @@ AudioResponse AudioApi::sinks(std::string_view method, std::string_view path, co
         if (names.empty()) return {400};
         for (const auto& name : names) {
             if (!legacy->sinks.contains(name)) return {400};
+            if (legacy->unsupported.contains(name))
+                return {400, {{"error", name + " has unsupported option " + legacy->unsupported.at(name)}}};
             if (after.contains(name)) continue;
             auto def = legacy->sinks.at(name);
             if (auto sink = live_sink(audio, name); sink && def.owns(*sink)) {

@@ -257,6 +257,26 @@ TEST_CASE_METHOD(Sinks, "Editing an imported remap preserves explicit remix") {
     REQUIRE(list()["sinks"].front()["remix"] == true);
 }
 
+TEST_CASE_METHOD(Sinks, "Legacy import flags unsupported options without dropping active dependencies") {
+    auto original = "load-module module-remap-sink sink_name=desk master=" + master +
+        " master_channel_map=rear-left\nload-module module-combine-sink sink_name=all slaves=desk," +
+        usb + " adjust_time=3\nload-module module-remap-sink sink_name=room master=" + master +
+        " master_channel_map=rear-right rate=96000\nload-module module-combine-sink sink_name=wide slaves=" +
+        master + "," + usb + " format=s32le\n";
+    std::ofstream(legacy) << original;
+    auto items = api.request("GET", "/api/sinks/import/scan", "").body["sinks"];
+    REQUIRE(items.size() == 4);
+    REQUIRE(items[0]["unsupported_option"] == "adjust_time");
+    REQUIRE(items[1]["importable"] == true);
+    REQUIRE(items[2]["unsupported_option"] == "rate");
+    REQUIRE(items[3]["unsupported_option"] == "format");
+    for (auto name : {"room", "wide", "all", "desk"})
+        REQUIRE(post("import", {{"names", {name}}}).status == 400);
+    REQUIRE(hardware.args.empty());
+    REQUIRE(read_file(legacy) == original);
+    REQUIRE_FALSE(fs::exists(dir / "custom-sinks.yaml"));
+}
+
 TEST_CASE_METHOD(Sinks, "Legacy imports cannot strand active combine or remap dependents") {
     auto original = "load-module module-remap-sink sink_name=desk master=" + master +
         " master_channel_map=rear-left\nload-module module-combine-sink sink_name=all slaves=desk," +
