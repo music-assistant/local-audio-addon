@@ -94,7 +94,7 @@ profile local_audio flags=(attach_disconnected,mediate_deleted) {
     /run/sendspin-cli/** rwk,
     /run/audio/** rw,
     /etc/pulse/** r,
-    @{PROC}/self/statm r,
+    @{PROC}/@{pid}/statm r,
     network inet stream,
     network inet dgram,
     network inet6 stream,
