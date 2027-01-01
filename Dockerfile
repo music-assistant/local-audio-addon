@@ -90,6 +90,16 @@ RUN core_tag="$(sed -n 's/^set(SENDSPIN_GIT_TAG "\([^"]*\)".*/\1/p' CMakeLists.t
         > /build-info.txt
 
 
+FROM ${BUILD_FROM} AS ui-build
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nodejs npm \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /web
+COPY web/package*.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
 FROM ${BUILD_FROM} AS manager-build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -97,7 +107,8 @@ RUN apt-get update \
         libyaml-cpp-dev nlohmann-json3-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY manager/ /manager/
-RUN cmake -S /manager -B /build -DCMAKE_BUILD_TYPE=Release \
+COPY --from=ui-build /web/dist /web-dist
+RUN cmake -S /manager -B /build -DCMAKE_BUILD_TYPE=Release -DLOCAL_AUDIO_WEB_DIR=/web-dist \
     && cmake --build /build -j2 \
     && cmake --install /build --prefix /usr --strip
 

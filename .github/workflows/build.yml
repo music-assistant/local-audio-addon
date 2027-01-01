@@ -164,6 +164,19 @@ jobs:
       - name: Parse the AppArmor profile
         run: scripts/apparmor_check.sh
 
+  web-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check and build the webview
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
   manager-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
