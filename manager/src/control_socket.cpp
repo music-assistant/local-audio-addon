@@ -52,7 +52,11 @@ asio::awaitable<PlayerStatusKv> ControlSocket::query_status_kv(
     PlayerStatusKv s;
     for (std::string line; std::getline(lines, line);) {
         auto eq = line.find('=');
-        if (eq != line.npos && eq) s.raw[line.substr(0, eq)] = line.substr(eq + 1);
+        if (eq == line.npos || !eq) continue;
+        auto key = line.substr(0, eq);
+        if (key == "pairing_code" || key.find("pairing_token") != key.npos ||
+            key.find("pairing_psk") != key.npos) continue;
+        s.raw[key] = line.substr(eq + 1);
     }
     if (s.raw.empty()) throw ControlError(ControlError::protocol, "Missing status fields");
     auto text = [&](const char* key) {
@@ -74,7 +78,6 @@ asio::awaitable<PlayerStatusKv> ControlSocket::query_status_kv(
     s.server_id = text("server_id");
     s.trust = text("trust");
     s.paired_servers = number("paired_servers");
-    s.pairing_code = text("pairing_code");
     s.state = text("state");
     s.streaming = text("streaming") == "1";
     s.codec = text("codec");
@@ -99,7 +102,7 @@ nlohmann::json PlayerStatusKv::json() const {
     auto nullable = [](auto n) { return n ? nlohmann::json(*n) : nlohmann::json(nullptr); };
     return {{"raw", raw}, {"name", name}, {"client_id", client_id}, {"connected", connected},
             {"server_name", server_name}, {"server_id", server_id}, {"trust", trust},
-            {"paired_servers", nullable(paired_servers)}, {"pairing_code", pairing_code},
+            {"paired_servers", nullable(paired_servers)},
             {"state", state}, {"streaming", streaming}, {"codec", codec},
             {"sample_rate", nullable(sample_rate)}, {"channels", nullable(channels)},
             {"bit_depth", nullable(bit_depth)}, {"title", title}, {"artist", artist},

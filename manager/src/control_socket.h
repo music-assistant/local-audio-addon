@@ -6,7 +6,7 @@
 
 namespace manager {
 struct PlayerStatusKv {
-    std::string name, client_id, server_name, server_id, trust, pairing_code, state,
+    std::string name, client_id, server_name, server_id, trust, state,
                 codec, title, artist, album, output, input;
     bool connected{}, streaming{}, player_muted{}, input_streaming{};
     std::optional<int64_t> paired_servers, sample_rate, channels, bit_depth, position_ms,

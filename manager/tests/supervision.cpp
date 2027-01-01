@@ -30,7 +30,8 @@ TEST_CASE("Control socket reads a complete reply and bounds stalled requests") {
     });
     SECTION("preserves unknown fields and separates missing values from zero") {
         reply = "ok\nname=Desk\nconnected=1\nplayer_volume=0\nsample_rate=\n"
-                "output_delay_ms=-20\nfuture=a=b\n";
+                "output_delay_ms=-20\nfuture=a=b\npairing_code=012345\n"
+                "server_pairing_token_value=secret\npairing_psk_backup=secret\n";
         auto result = asio::co_spawn(io, ControlSocket::query_status_kv(path), asio::use_future);
         io.run();
         REQUIRE(received == "status-kv\n");
@@ -41,6 +42,12 @@ TEST_CASE("Control socket reads a complete reply and bounds stalled requests") {
         REQUIRE_FALSE(status.sample_rate);
         REQUIRE(status.output_delay_ms == -20);
         REQUIRE(status.raw.at("future") == "a=b");
+        auto serialized = status.json();
+        REQUIRE_FALSE(serialized.contains("pairing_code"));
+        for (auto key : {"pairing_code", "server_pairing_token_value", "pairing_psk_backup"}) {
+            REQUIRE_FALSE(status.raw.contains(key));
+            REQUIRE_FALSE(serialized.at("raw").contains(key));
+        }
     }
     SECTION("command payload") {
         reply = "ok\npayload\n";
@@ -75,6 +82,20 @@ TEST_CASE("Supervisor drains both pipes, reaps children and propagates failures"
     spec.executable = "/bin/sh";
     spec.env_overrides["PLAYER"] = "Desk";
     spec.args = {"-c", "echo \"$PLAYER\"; printf 'last error' >&2; exit 42"};
+    SECTION("pairing credentials never reach stored or live web logs") {
+        std::vector<std::string> live;
+        logs->subscribe([&](const LogEntry& entry) { live.push_back(entry.message); });
+        spec.args = {"-c", "echo 'Provisioned Pairing PSK: secret'; "
+                           "echo 'Pairing token, keep private: secret' >&2; "
+                           "echo 'Pairing code: 012345' >&2"};
+        supervisor.start(spec);
+        io.run_for(2s);
+        REQUIRE(result == 0);
+        REQUIRE(live.size() == 3);
+        REQUIRE(logs->recent().size() == 3);
+        for (auto& line : live) REQUIRE(line == "[pairing credentials omitted]");
+        for (auto& entry : logs->recent()) REQUIRE(entry.message == "[pairing credentials omitted]");
+    }
     SECTION("fatal exit") {
         supervisor.start(spec);
         io.run_for(2s);

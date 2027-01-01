@@ -71,7 +71,8 @@ static asio::awaitable<void> capture(Pipe& pipe, LogStore& logs, std::string nam
         buffer.erase(0, n ? n : buffer.size());
         std::cerr << line << '\n';
         // The standalone log API should not publish the player's pairing credentials.
-        if (line.find("Pairing PSK:") != line.npos || line.find("Pairing token,") != line.npos)
+        if (line.find("Pairing PSK:") != line.npos || line.find("Pairing token,") != line.npos ||
+            line.find("Pairing code:") != line.npos)
             line = "[pairing credentials omitted]";
         logs.append({{}, "info", "player", name, std::move(line)});
     } while (!ec);
