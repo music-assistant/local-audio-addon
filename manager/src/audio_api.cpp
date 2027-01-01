@@ -16,8 +16,10 @@ static Identity sink_id(const AudioSnapshot& audio, const Sink& sink) {
     auto props = sink.properties;
     if (card != audio.cards.end()) props.insert(card->properties.begin(), card->properties.end());
     auto id = identify(props, sink.name);
-    if (card != audio.cards.end() && std::ranges::count(audio.sinks, sink.card, &Sink::card) > 1)
+    if (card != audio.cards.end() && std::ranges::count(audio.sinks, sink.card, &Sink::card) > 1) {
+        id.base_key = id.key;
         id.key += "_" + identify({}, sink.name).key;
+    }
     return id;
 }
 

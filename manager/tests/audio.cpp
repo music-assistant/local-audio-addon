@@ -48,6 +48,31 @@ TEST_CASE_METHOD(Directory, "Corrupt device YAML logs the error without exposing
     REQUIRE_FALSE(errors.front().message.empty());
 }
 
+TEST_CASE_METHOD(Directory, "Multi-output profiles inherit settings until an output overrides them") {
+    struct Backend : MockAudioBackend {
+        AudioSnapshot snapshot() override {
+            auto audio = MockAudioBackend::snapshot();
+            auto extra = audio.sinks.front();
+            extra.name += ".extra";
+            audio.sinks.push_back(extra);
+            return audio;
+        }
+    };
+    auto backend = std::make_unique<Backend>();
+    auto sink = backend->snapshot().sinks.front();
+    DeviceStore(dir).save_device(identify(sink.properties, sink.name), {"Desk", sink.name, true, 35});
+    AudioApi api(dir, std::move(backend), true, [] {}, std::make_shared<LogStore>());
+    auto devices = [&] { return api.request("GET", "/api/devices", "").body; };
+    auto extra = devices().back();
+    REQUIRE(extra["alias"] == "Desk");
+    REQUIRE(extra["hidden"] == true);
+    REQUIRE(extra["max_volume"] == 35);
+    auto path = "/api/devices/" + extra["key"].get<std::string>();
+    REQUIRE(api.request("PUT", path, R"({"alias":"Second"})").status == 200);
+    REQUIRE(devices().front()["alias"] == "Desk");
+    REQUIRE(devices().back()["alias"] == "Second");
+}
+
 TEST_CASE_METHOD(Directory, "Stable hardware priority and legacy migration on write") {
     Properties props;
     auto id = [&] { return identify(props, "default"); };

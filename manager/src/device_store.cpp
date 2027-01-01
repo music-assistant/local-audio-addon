@@ -78,6 +78,7 @@ static YAML::Node load(const std::filesystem::path& file) {
 
 static YAML::Node lookup(const YAML::Node& root, const Identity& id) {
     if (root[id.key]) return root[id.key];
+    if (!id.base_key.empty() && root[id.base_key]) return root[id.base_key];
     if (!id.legacy.empty() && root[id.legacy]) return root[id.legacy];
     return YAML::Node(YAML::NodeType::Map);
 }
@@ -97,7 +98,7 @@ CardSettings DeviceStore::card(const Identity& id) const {
 // Migrate on the next authorized write, never as a side effect of discovery.
 static void save(const std::filesystem::path& file, const Identity& id, const YAML::Node& node) {
     auto root = load(file);
-    if (!id.legacy.empty() && !root[id.key]) root.remove(id.legacy);
+    if (id.base_key.empty() && !id.legacy.empty() && !root[id.key]) root.remove(id.legacy);
     root[id.key] = node;
     AtomicYaml::write(file, root);
 }

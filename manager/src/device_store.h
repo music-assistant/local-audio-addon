@@ -5,7 +5,7 @@
 namespace manager {
 std::string property(const Properties&, const std::string& name);
 struct Identity {
-    std::string key, legacy, bus_type;
+    std::string key, base_key, legacy, bus_type;
     Properties identifiers;
 };
 Identity identify(const Properties&, const std::string& fallback);
