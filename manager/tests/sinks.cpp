@@ -232,6 +232,15 @@ TEST_CASE_METHOD(Sinks, "Advanced startup resolves stale master and slave names 
     REQUIRE(restored.snapshot().sinks[2].volume == 72);
 }
 
+TEST_CASE_METHOD(Sinks, "Editing an imported remap preserves explicit remix") {
+    std::ofstream(legacy) << "load-module module-remap-sink sink_name=desk master=" << master
+                          << " master_channel_map=rear-left remix=yes\n";
+    REQUIRE(post("import", {{"names", {"desk"}}}).status == 200);
+    REQUIRE(post("remap", remap("desk", {"rear-right"})).status == 200);
+    REQUIRE(hardware.args.back().ends_with("remix=yes"));
+    REQUIRE(list()["sinks"].front()["remix"] == true);
+}
+
 TEST_CASE_METHOD(Sinks, "Legacy import comments only selected physical lines after saving YAML") {
     auto original = "load-module module-remap-sink sink_name=desk master=" + master + " \\\n"
         "  master_channel_map=rear-left channel_map=mono remix=yes sink_properties=\"device.description='My Desk'\"\n"

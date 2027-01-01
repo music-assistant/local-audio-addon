@@ -274,6 +274,8 @@ AudioResponse AudioApi::sinks(std::string_view method, std::string_view path, co
             if (old.remap() != def.remap()) return {409};
             def.volume = old.volume;
             def.description = old.description;
+            def.remix_explicit = old.remix_explicit;
+            def.remix = old.remix;
         }
         def.description = body.value("description", def.description);
         if (body.contains("volume")) def.volume = integer(body.at("volume"), 0, 100);
