@@ -19,7 +19,8 @@ add_custom_command(OUTPUT assets.inc
     COMMAND ${CMAKE_COMMAND} -DWEB=${web} -DGZIP=${GZIP} -P ${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake
     DEPENDS ${assets} embed.cmake VERBATIM)
 add_library(manager STATIC src/config_paths.cpp src/atomic_yaml.cpp src/log_store.cpp
-    src/embedded_assets.cpp assets.inc src/http_server.cpp)
+    src/embedded_assets.cpp assets.inc src/http_server.cpp src/control_socket.cpp
+    src/process_supervisor.cpp)
 target_include_directories(manager PUBLIC src PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_definitions(manager PRIVATE MANAGER_VERSION="${PROJECT_VERSION}")
 target_link_libraries(manager PUBLIC Boost::headers Threads::Threads
@@ -31,7 +32,8 @@ install(TARGETS local-audio-manager DESTINATION bin)
 if(LOCAL_AUDIO_BUILD_TESTS)
     enable_testing()
     find_package(Catch2 3 REQUIRED)
-    add_executable(manager-tests tests/core.cpp tests/http.cpp)
+    add_executable(manager-tests tests/core.cpp tests/http.cpp tests/supervision.cpp)
+    add_dependencies(manager-tests local-audio-manager)
     target_link_libraries(manager-tests PRIVATE manager Catch2::Catch2WithMain ZLIB::ZLIB)
     add_test(NAME manager-tests COMMAND manager-tests)
     set_tests_properties(manager-tests PROPERTIES TIMEOUT 30)

@@ -1,5 +1,5 @@
 name: Local Audio
-version: "0.3.4"
+version: "0.4.0"
 slug: local_audio
 description: >-
   Turns this Home Assistant system into a synchronized Sendspin player for
@@ -20,6 +20,9 @@ init: false
 # The mDNS advertisement, and the inbound websocket the server connects back in
 # on, both need the host's network namespace.
 host_network: true
+ingress: true
+ingress_port: 0
+panel_icon: mdi:speaker-multiple
 # Maps Home Assistant's PulseAudio in: an /etc/asound.conf routing `default` to
 # it, a client.conf naming the sink, and the socket under /run/audio. It also
 # gives this app its own Audio selector, which is how a user points it at a USB

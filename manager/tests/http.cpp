@@ -17,20 +17,28 @@ using nlohmann::json;
 struct Fixture {
     asio::io_context io, client;
     std::shared_ptr<manager::LogStore> logs = std::make_shared<manager::LogStore>();
-    manager::HttpServer server{io, {.port = 0, .data = "/dev/null", .ingress_only = true,
-                                    .mock_hardware = true}, logs};
+    char data[32] = "/tmp/manager-http-XXXXXX";
+    std::shared_ptr<manager::ProcessSupervisor> supervisor =
+        std::make_shared<manager::ProcessSupervisor>(io, logs, [](int) {});
+    manager::HttpServer server{io, {.port = 0, .data = mkdtemp(data), .ingress_only = true,
+                                    .mock_hardware = true}, logs, supervisor};
     tcp::endpoint endpoint{asio::ip::address_v4::loopback(), server.port()};
     std::jthread worker{[this] { io.run(); }};
-    ~Fixture() { io.stop(); }
+    ~Fixture() {
+        io.stop();
+        worker.join();
+        std::filesystem::remove_all(data);
+    }
 
-    http::response<http::string_body> get(std::string_view path, bool denied = false) {
+    http::response<http::string_body> get(std::string_view path, bool denied = false,
+                                          http::verb method = http::verb::get) {
         tcp::socket socket(client);
         if (denied) {
             socket.open(tcp::v4());
             socket.bind({asio::ip::make_address("127.0.0.2"), 0});
         }
         socket.connect(endpoint);
-        http::request<http::empty_body> request(http::verb::get, path, 11);
+        http::request<http::empty_body> request(method, path, 11);
         request.set(http::field::host, "localhost");
         request.set("X-Ingress-Path", "/api/hassio_ingress/example");
         request.set("X-Forwarded-For", "172.30.32.2");
@@ -41,6 +49,28 @@ struct Fixture {
         return response;
     }
 };
+
+TEST_CASE_METHOD(Fixture, "Player API is read-only even for ingress clients") {
+    REQUIRE(json::parse(get("/api/players").body()).empty());
+    asio::post(io, [this] {
+        manager::ManagedProcessSpec spec;
+        spec.id = "basic";
+        spec.executable = "/bin/sleep";
+        spec.args = {"10"};
+        supervisor->start(spec);
+    });
+    auto players = json::parse(get("/api/players").body());
+    REQUIRE(players[0]["id"] == "basic");
+    REQUIRE(players[0]["running"] == true);
+    REQUIRE(players[0]["pid"] > 0);
+    REQUIRE(json::parse(get("/api/status").body())["players_count"] == 1);
+    REQUIRE(get("/api/players", false, http::verb::post).result_int() == 405);
+    REQUIRE(get("/api/mode/promote").result_int() == 404);
+    REQUIRE(get("/api/mode/promote", true, http::verb::post).result_int() == 403);
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 405);
+    REQUIRE(json::parse(get("/api/status").body())["mode"] == "basic");
+    REQUIRE_FALSE(std::filesystem::exists(std::filesystem::path(data) / "advanced/config.yaml"));
+}
 
 TEST_CASE("Dual-stack ingress checks the mapped IPv4 address") {
     using asio::ip::make_address;
@@ -128,7 +158,9 @@ TEST_CASE_METHOD(Fixture, "WebSockets send status updates and filtered live logs
     socket.next_layer().connect(endpoint);
     SECTION("status") {
         socket.handshake("localhost", "/ws/status");
-        REQUIRE(read_message(socket)["mode"] == "basic");
+        auto status = read_message(socket);
+        REQUIRE(status["mode"] == "basic");
+        REQUIRE(status["players"].is_array());
         REQUIRE(read_message(socket)["uptime_seconds"] >= 1);
     }
     SECTION("logs") {

@@ -11,7 +11,8 @@ struct IngressGuard {
 
 class HttpServer {
 public:
-    HttpServer(boost::asio::io_context& io, ConfigPaths config, std::shared_ptr<LogStore> logs);
+    HttpServer(boost::asio::io_context& io, ConfigPaths config, std::shared_ptr<LogStore> logs,
+               std::shared_ptr<ProcessSupervisor> supervisor = {});
     uint16_t port() const { return acceptor_.local_endpoint().port(); }
     nlohmann::json status() const;
 
@@ -20,6 +21,7 @@ private:
     void accept();
     ConfigPaths config_;
     std::shared_ptr<LogStore> logs_;
+    std::shared_ptr<ProcessSupervisor> supervisor_;
     boost::asio::ip::tcp::acceptor acceptor_;
     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };

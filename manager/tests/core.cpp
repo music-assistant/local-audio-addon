@@ -2,6 +2,7 @@
 #include "http_server.h"
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
+#include <sys/wait.h>
 
 using namespace manager;
 namespace fs = std::filesystem;
@@ -11,6 +12,35 @@ struct TempDir {
     fs::path path = mkdtemp(pattern);
     ~TempDir() { fs::remove_all(path); }
 };
+
+TEST_CASE("A busy optional HTTP port and an old advanced marker do not prevent playback") {
+    using boost::asio::ip::tcp;
+    boost::asio::io_context io;
+    tcp::acceptor busy(io, {boost::asio::ip::address_v4::loopback(), 0});
+    auto port = std::to_string(busy.local_endpoint().port());
+    TempDir dir;
+    AtomicYaml::write(dir.path / "advanced/config.yaml", YAML::Load("advanced_mode: true"));
+    auto manager = fs::canonical("/proc/self/exe").parent_path() / "local-audio-manager";
+    const char* mode = "--optional-http";
+    int expected = 0;
+    SECTION("standalone runs the player to completion") {}
+    SECTION("ingress requires the listener") {
+        mode = "--ingress-only";
+        expected = 1;
+    }
+    auto pid = fork();
+    if (pid == 0) {
+        execl(manager.c_str(), manager.c_str(), mode, "--listen-port", port.c_str(),
+              "--data-dir", dir.path.c_str(), "--basic-conf", "/dev/null",
+              "--basic-player-bin", "/bin/echo", nullptr);
+        _exit(127);
+    }
+    REQUIRE(pid > 0);
+    int status;
+    REQUIRE(waitpid(pid, &status, 0) == pid);
+    REQUIRE(WIFEXITED(status));
+    REQUIRE(WEXITSTATUS(status) == expected);
+}
 
 TEST_CASE("Replacing YAML publishes a new inode with private permissions") {
     TempDir dir;

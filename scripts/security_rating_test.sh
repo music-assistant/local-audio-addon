@@ -2,7 +2,7 @@
 #
 # Unit checks for scripts/security_rating.sh.
 #
-# A check that can only ever say "5" is a green light with no wiring behind it, and the one
+# A check that can only ever say "7" is a green light with no wiring behind it, and the one
 # thing CI cannot demonstrate for itself is that the check would have gone red. So every
 # rating-relevant key is flipped here in a scratch copy of the manifest and the derived number
 # asserted against what rating_security() would return for it. The real manifest is only read.
@@ -75,9 +75,9 @@ assert_rating() {
     got="$(rating_of "$dir")"
     assert_equal "$want" "$got" "$what"
 
-    if [ "$want" = 5 ]; then
+    if [ "$want" = 7 ]; then
         if exits_red "$dir"; then
-            fail "$what -- rated 5 but the check still exited non-zero"
+            fail "$what -- rated 7 but the check still exited non-zero"
         fi
     elif ! exits_red "$dir"; then
         fail "$what -- rated $got but the check exited 0"
@@ -87,12 +87,12 @@ assert_rating() {
 check_the_shipped_manifest() {
     step 'the manifest as it stands'
 
-    assert_rating "$REAL_APP" 5 'local_audio rates 5'
+    assert_rating "$REAL_APP" 7 'local_audio rates 7'
 
     local dir
     dir="$(new_scratch)"
     rm "$dir/apparmor.txt"
-    assert_rating "$dir" 4 'without apparmor.txt the profile point is gone'
+    assert_rating "$dir" 6 'without apparmor.txt the profile point is gone'
 }
 
 check_the_costly_keys() {
@@ -102,7 +102,7 @@ check_the_costly_keys() {
 
     dir="$(new_scratch)"
     printf 'host_pid: true\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 3 'host_pid: true costs two'
+    assert_rating "$dir" 5 'host_pid: true costs two'
 
     # The manifest sets neither half of the pair, so both are added here. With host_uts
     # SYS_ADMIN costs twice, once as a capability and once for the pair; without it only the
@@ -110,27 +110,27 @@ check_the_costly_keys() {
     # half.
     dir="$(new_scratch)"
     printf 'host_uts: true\nprivileged:\n  - SYS_ADMIN\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 3 'SYS_ADMIN alongside host_uts costs two'
+    assert_rating "$dir" 5 'SYS_ADMIN alongside host_uts costs two'
 
     dir="$(new_scratch)"
     printf 'privileged:\n  - SYS_ADMIN\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 4 'SYS_ADMIN without host_uts costs one'
+    assert_rating "$dir" 6 'SYS_ADMIN without host_uts costs one'
 
     dir="$(new_scratch)"
     printf 'apparmor: false\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 3 'apparmor: false turns the +1 into a -1'
+    assert_rating "$dir" 5 'apparmor: false turns the +1 into a -1'
 
     dir="$(new_scratch)"
     printf 'kernel_modules: true\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 4 'kernel_modules: true costs one'
+    assert_rating "$dir" 6 'kernel_modules: true costs one'
 
     dir="$(new_scratch)"
     printf 'hassio_role: manager\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 4 'hassio_role: manager costs one'
+    assert_rating "$dir" 6 'hassio_role: manager costs one'
 
     dir="$(new_scratch)"
     printf 'hassio_role: admin\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 3 'hassio_role: admin costs two'
+    assert_rating "$dir" 5 'hassio_role: admin costs two'
 
     dir="$(new_scratch)"
     printf 'docker_api: true\n' >>"$dir/config.yaml"
@@ -142,31 +142,24 @@ check_the_costly_keys() {
 }
 
 check_the_earning_keys() {
-    step 'keys that would raise it'
+    step 'keys that earn points'
 
     local dir
 
     dir="$(new_scratch)"
-    printf 'ingress: true\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 7 'ingress: true would earn two'
+    sed -i '/^ingress:/d' "$dir/config.yaml"
+    assert_rating "$dir" 5 'without ingress the two points are gone'
+
+    printf 'auth_api: true\n' >>"$dir/config.yaml"
+    assert_rating "$dir" 6 'auth_api: true alone earns one'
 
     dir="$(new_scratch)"
     printf 'auth_api: true\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 6 'auth_api: true would earn one'
+    assert_rating "$dir" 7 'ingress and auth_api together still earn only two'
 
     dir="$(new_scratch)"
     sed -i 's/^host_network: true$/host_network: false/' "$dir/config.yaml"
-    assert_rating "$dir" 6 'dropping host_network would earn one'
-
-    dir="$(new_scratch)"
-    printf 'ingress: true\nauth_api: true\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 7 'ingress and auth_api together still earn only two'
-
-    if ! exits_red "$dir"; then
-        fail 'a rating above 5 turns the check red'
-    else
-        pass 'a rating above 5 turns the check red'
-    fi
+    assert_rating "$dir" 8 'dropping host_network would earn one'
 }
 
 check_the_free_keys() {
@@ -176,15 +169,15 @@ check_the_free_keys() {
 
     dir="$(new_scratch)"
     printf 'privileged:\n  - SYS_NICE\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 5 'a capability outside the costly ten is free'
+    assert_rating "$dir" 7 'a capability outside the costly ten is free'
 
     dir="$(new_scratch)"
     printf 'privileged: [SYS_NICE, SYS_ADMIN]\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 4 'a flow sequence is read the same as a block one'
+    assert_rating "$dir" 6 'a flow sequence is read the same as a block one'
 
     dir="$(new_scratch)"
     printf 'host_ipc: true\nvideo: true\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 5 'keys the rating does not read leave it alone'
+    assert_rating "$dir" 7 'keys the rating does not read leave it alone'
 }
 
 check_nesting_is_not_flattened() {
@@ -195,7 +188,7 @@ check_nesting_is_not_flattened() {
     local dir
     dir="$(new_scratch)"
     printf 'somewhere_nested:\n  host_pid: true\n  full_access: true\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 5 'an indented host_pid is not the host_pid the rating reads'
+    assert_rating "$dir" 7 'an indented host_pid is not the host_pid the rating reads'
 }
 
 check_it_refuses_to_guess() {
@@ -219,8 +212,8 @@ check_it_refuses_to_guess() {
     rm "$dir/config.yaml"
     assert_rating "$dir" error 'a missing manifest is rejected'
 
-    # PyYAML keeps the last of a duplicate pair, so reading the first would call this 5 while
-    # the Supervisor installed it at 3.
+    # PyYAML keeps the last of a duplicate pair, so reading the first would call this 7 while
+    # the Supervisor installed it at 5.
     dir="$(new_scratch)"
     printf 'host_pid: false\nhost_pid: true\n' >>"$dir/config.yaml"
     assert_rating "$dir" error 'a key set twice is rejected rather than resolved'
@@ -233,17 +226,17 @@ check_comments_and_quotes() {
 
     dir="$(new_scratch)"
     printf 'host_pid: true  # for the profiler\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 3 'an inline comment does not hide the value'
+    assert_rating "$dir" 5 'an inline comment does not hide the value'
 
     dir="$(new_scratch)"
     printf 'hassio_role: "admin"\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 3 'a quoted value is read unquoted'
+    assert_rating "$dir" 5 'a quoted value is read unquoted'
 
     # config.yaml carries prose above every setting, so a reader that matched inside comments
     # would misread the file as it stands.
     dir="$(new_scratch)"
     printf '# host_pid: true\n#full_access: true\n' >>"$dir/config.yaml"
-    assert_rating "$dir" 5 'a commented-out key is not set'
+    assert_rating "$dir" 7 'a commented-out key is not set'
 }
 
 main() {
