@@ -35,7 +35,7 @@ I mdns: advertising _sendspin._tcp. as "Living Room" on port 8928 (path /sendspi
 the player is waiting to be picked up in Music Assistant's Sendspin provider,
 which then has to pair with it before it can play — see [Pairing](#pairing).
 
-This image's own configuration is twenty-one environment variables, all optional:
+These environment variables are all optional:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -46,6 +46,8 @@ This image's own configuration is twenty-one environment variables, all optional
 | `SENDSPIN_BUFFER_MS` | unset (the player uses 100) | How much audio the output keeps buffered, `10`–`2000` |
 | `SENDSPIN_SOCKET_DIR` | `/run/sendspin-cli/socket` | Directory in the container where the player creates `control.sock`, Compose only |
 | `SENDSPIN_PORT` | unset (the player uses `8928`) | The port the player listens on, `1024`–`65535` |
+| `WEB_HOST` | `127.0.0.1` | Bind address for the read-only web API, Compose only. Only the host can reach it by default. `0.0.0.0` exposes status and logs on all IPv4 interfaces without authentication. |
+| `WEB_PORT` | `8096` | Web API port, `1`–`65535`, Compose only. If the port is busy, playback starts without the web API. |
 | `SENDSPIN_USER_ID` | unset (root) | Run the player as this user, `1`–`65534`, Compose only |
 | `SENDSPIN_USER_GROUP` | `SENDSPIN_USER_ID` | Its group, Compose only |
 | `SENDSPIN_HOOK_START` | unset | A command run when a stream starts |
@@ -150,7 +152,10 @@ To run two of these on one machine, give each container its own `/data` volume,
 which is what gives each its own keypair. Two players sharing one volume share
 one identity, and every server-side setting lands on whichever connected last.
 Both also need `network_mode: host`, so the second one needs its own
-`SENDSPIN_PORT` (the default is 8928). Each container's bundled `avahi-daemon`
+`SENDSPIN_PORT` (the default is 8928). To use both web APIs, give each player
+a distinct `WEB_PORT`, for example `8096` and `8097`.
+
+Each container's bundled `avahi-daemon`
 would be another responder on port 5353, so on a host that runs Avahi mount its
 bus into both, and on one that does not, point the second player at its server
 with `SENDSPIN_SERVER` instead of having it discovered, see

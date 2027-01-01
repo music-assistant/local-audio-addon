@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Local Audio now supervises the player and exposes read-only status and logs
+  through Home Assistant ingress. Under Compose, the web API defaults to
+  `127.0.0.1:8096` (`WEB_HOST` and `WEB_PORT`). Playback still starts if the
+  web port is busy.
+
 ## 0.3.4
 
 - Music Assistant now offers pairing for this player and lists it as a regular
