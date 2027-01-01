@@ -81,6 +81,35 @@ static void probe_hda(const std::filesystem::path& dir, const Sink& sink, Capabi
     result.bit_depths = std::move(selected.bit_depths);
 }
 
+static void probe_card(const std::filesystem::path& dir, const Sink& sink, Capabilities& result) {
+    auto device = sink.properties.find("alsa.device");
+    std::filesystem::path stream;
+    std::error_code ec;
+    bool has_streams = false;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        auto name = it->path().filename().string();
+        if (!name.starts_with("stream") || name.size() == 6 ||
+            name.find_first_not_of("0123456789", 6) != name.npos) continue;
+        has_streams = true;
+        if (device != sink.properties.end() && name.substr(6) != device->second) continue;
+        if (!stream.empty()) return;
+        stream = it->path();
+    }
+    if (ec) return;
+    if (!has_streams) return probe_hda(dir, sink, result);
+    if (stream.empty()) return;
+
+    std::ifstream usb(stream);
+    std::string line;
+    while (std::getline(usb, line)) {
+        if (line.starts_with("Capture:")) break;
+        if (auto pos = line.find("Rates:"); pos != line.npos)
+            numbers(line.substr(pos + 6), result.rates);
+        if (auto pos = line.find("Format:"); pos != line.npos)
+            depths(line.substr(pos + 7), result.bit_depths);
+    }
+}
+
 Capabilities probe(const Sink& sink, const std::filesystem::path& host,
                    const std::filesystem::path& local) {
     Capabilities result{{}, {}, sink.channels.size(), false};
@@ -90,16 +119,7 @@ Capabilities probe(const Sink& sink, const std::filesystem::path& host,
         auto card = "card" + id->second;
         std::error_code ec;
         auto dir = std::filesystem::is_directory(host / card, ec) ? host / card : local / card;
-        std::ifstream usb(dir / "stream0");
-        std::string line;
-        while (std::getline(usb, line)) {
-            if (line.starts_with("Capture:")) break;
-            if (auto pos = line.find("Rates:"); pos != line.npos)
-                numbers(line.substr(pos + 6), result.rates);
-            if (auto pos = line.find("Format:"); pos != line.npos)
-                depths(line.substr(pos + 7), result.bit_depths);
-        }
-        if (!usb.is_open()) probe_hda(dir, sink, result);
+        probe_card(dir, sink, result);
     }
     result.inferred = result.rates.empty() || result.bit_depths.empty();
     if (result.rates.empty() && sink.rate) result.rates.insert(sink.rate);

@@ -244,6 +244,25 @@ TEST_CASE_METHOD(Directory, "DAC probing prefers host USB playback, then local H
     REQUIRE(read().bit_depths == std::set<unsigned>{16,24,32});
 }
 
+TEST_CASE_METHOD(Directory, "USB probing selects the matching PCM stream or infers ambiguous formats") {
+    auto sink = MockAudioBackend().snapshot().sinks.front();
+    auto read = [&] { return probe(sink, dir / "host", dir); };
+    fs::create_directory(dir / "card0");
+    std::ofstream(dir / "card0/stream2") << "Playback:\n Format: S24_3LE\n Rates: 96000\n";
+    REQUIRE(read().rates == std::set<unsigned>{96000});
+    std::ofstream(dir / "card0/stream0") << "Playback:\n Format: S16_LE\n Rates: 44100\n";
+    REQUIRE(read().inferred);
+    REQUIRE(read().rates == std::set<unsigned>{sink.rate});
+    REQUIRE(read().bit_depths == std::set<unsigned>{32});
+    sink.properties["alsa.device"] = "2";
+    REQUIRE_FALSE(read().inferred);
+    REQUIRE(read().rates == std::set<unsigned>{96000});
+    REQUIRE(read().bit_depths == std::set<unsigned>{24});
+    sink.properties["alsa.device"] = "1";
+    REQUIRE(read().inferred);
+    REQUIRE(read().rates == std::set<unsigned>{sink.rate});
+}
+
 TEST_CASE_METHOD(Directory, "HDA requires a unique playback PCM match on multi-codec cards") {
     auto sink = MockAudioBackend().snapshot().sinks.back();
     auto read = [&] { return probe(sink, dir / "host", dir); };
