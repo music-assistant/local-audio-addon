@@ -117,10 +117,7 @@ server encodes to it in preference to anything else; everything the device takes
 is still offered behind it. The sharp edge is that a format the output cannot
 advertise is a refusal to start rather than a fallback, and under the shipped
 `docker-compose.yml`'s `restart: unless-stopped` that is a container looping on
-the same refusal. The player advertises stereo formats only for now, so the
-channel count must be `2`, even where `sendspin-cli -l` lists more for the
-device: `-l` reports what the device takes, not what the player offers. Pick
-from the formats in the `Advertising N formats` line the player logs at start.
+the same refusal. Use `2` channels for stereo, `6` for 5.1 or `8` for 7.1. Pick from the formats in the `Advertising N formats` line the player logs at start: `sendspin-cli -l` reports what the device takes, not what the player offers.
 The app has no such DAC to hold: it plays through Home Assistant's
 PulseAudio, which converts.
 
@@ -167,11 +164,9 @@ the sections below cover.
 
 ## Pairing
 
-From 0.4 of the player, every connection is Noise-encrypted and a server has to
-**pair** with the player once before it may play. The server has to speak
-Sendspin 1.0.0-rc1: in Music Assistant, a Sendspin provider built on aiosendspin
-10 or later. A server that has not paired can connect, but stays idle, and
-`sendspin-cli status` shows `trust: unpaired` for it.
+Since player 0.4, every connection is Noise-encrypted and a server has to **pair** with the player once before it may play. An unpaired server can connect but stays idle, and `sendspin-cli status` shows `trust: unpaired` for it.
+
+Player v1.1.0 requires a server that speaks Sendspin 1.0.0-rc1 and sends valid group IDs. In Music Assistant, that means a Sendspin provider built on aiosendspin 11 or later.
 
 There are three ways in:
 
@@ -395,6 +390,8 @@ sticky, and only to a profile that is listed, is not `available: no`, has an inp
 and keeps the card's current `output:` side. PulseAudio itself accepts any profile,
 including one that drops the sink. Anything else is a log line, and the player
 starts either way.
+
+For 5.1 or 7.1 playback, PulseAudio must expose six or eight channels on the selected output. If the card uses a stereo profile, select a surround profile in Advanced Mode under **Open Web UI -> Sound Cards**. With Compose, change the profile on the host instead.
 
 `local_pairing` is on by default there, and binds the endpoint to `172.30.32.1`,
 the host's side of Home Assistant OS's `hassio` network: Music Assistant runs on

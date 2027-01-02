@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.3
+
+- With Music Assistant 2.12 or later, the player can play 5.1 and 7.1 on a compatible sound card. If needed, select a PulseAudio surround profile in Advanced Mode under **Open Web UI -> Sound Cards** (#74).
+
 ## 0.4.2
 
 - In Advanced Mode, ingress clients can split multichannel outputs into

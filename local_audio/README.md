@@ -10,10 +10,7 @@ synchronization protocol built into Music Assistant.
 
 ## What you need
 
-- A Music Assistant whose Sendspin support speaks Sendspin 1.0.0-rc1 — built on
-  aiosendspin 10 or later. An older one cannot connect to this player at all.
-  Sendspin is built into Music Assistant and cannot be turned off, so there is
-  nothing to enable.
+- Music Assistant with Sendspin support built on aiosendspin 11 or later. Player v1.1.0 disconnects from older servers that send invalid group IDs. Sendspin is built into Music Assistant, so there is nothing to enable.
 - Music Assistant and this player on the same local network. Discovery and audio
   both stay on the LAN; there is no reverse proxy, HTTPS or VPN story.
 - Something to play through, wired to this machine.
@@ -86,6 +83,14 @@ output; the Audio panel is the whole answer.
 
 A USB DAC plugged in while the app is running is not picked up until the app is
 restarted.
+
+### 5.1 and 7.1
+
+For 5.1 or 7.1 playback, the selected output must expose six or eight channels. If the card uses a stereo profile, go to **Open Web UI -> Sound Cards** in Advanced Mode and select the matching PulseAudio surround profile. This affects every app on the host. For HDMI, connect and turn on the receiver first.
+
+Changing profiles can rename the output. If you selected it in the **Audio** panel, select the new output there and restart the app. Run `ha audio reload` if the new output isn't listed.
+
+In Music Assistant 2.12 or later, select 5.1 or 7.1 in the player's **Output channel mode** setting. S/PDIF supports only stereo here because the app sends uncompressed audio.
 
 ### Direct hardware output is not available here
 
