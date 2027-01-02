@@ -9,9 +9,10 @@ using namespace manager;
 TEST_CASE("Retained messages are deduplicated, retried on failure and cleared on removal") {
     RetainedPublishCache cache;
     Publications sent;
+    int mid = 0;
     auto publish = [&](auto& topic, auto& value) {
         sent.emplace(topic, value);
-        return value != "failed";
+        return value == "failed" ? 0 : ++mid;
     };
     cache.update({{"state", "on"}, {"config", "old"}}, publish);
     REQUIRE(sent.size() == 2);
@@ -20,9 +21,76 @@ TEST_CASE("Retained messages are deduplicated, retried on failure and cleared on
     REQUIRE(sent.empty());
     cache.update({{"state", "failed"}}, publish);
     REQUIRE(sent.at("config").empty());
+    cache.acknowledge(mid);
     sent.clear();
     cache.update({{"state", "failed"}}, publish);
     REQUIRE(sent == Publications{{"state", "failed"}});
+}
+
+TEST_CASE("MQTT reconnect replays active devices and retries unacknowledged removals") {
+    RetainedPublishCache cache;
+    Publications sent;
+    int mid = 0;
+    auto publish = [&](auto& topic, auto& payload) {
+        sent[topic] = payload;
+        return ++mid;
+    };
+    cache.update({{"bridge", "online"}, {"player", "desk"}}, publish);
+    sent.clear();
+    cache.invalidate();
+    cache.update({{"bridge", "online"}}, publish);
+    REQUIRE(sent == Publications{{"bridge", "online"}, {"player", ""}});
+    sent.clear();
+    cache.update({{"bridge", "online"}}, publish);
+    REQUIRE(sent.empty());
+    cache.invalidate();
+    cache.update({{"bridge", "online"}}, publish);
+    REQUIRE(sent.at("player").empty());
+    int removal = mid - 1;
+    cache.update({{"bridge", "online"}, {"player", "desk"}}, publish);
+    REQUIRE(sent.at("player") == "desk");
+    cache.acknowledge(removal);
+    sent.clear();
+    cache.update({}, publish);
+    REQUIRE(sent == Publications{{"bridge", ""}, {"player", ""}});
+    REQUIRE_FALSE(cache.empty());
+    cache.acknowledge(mid - 1);
+    cache.acknowledge(mid);
+    REQUIRE(cache.empty());
+}
+
+TEST_CASE("MQTT topic changes and disabling clean up the previous installation's retained data") {
+    auto state = json::parse(R"({"mode":"advanced","ready":true,"mock_hardware":true,
+        "ingress_only":true,"triggers":{"boards":[]}})");
+    auto players = json::parse(R"([{"id":"desk"}])");
+    MqttTopics topics{"ha", "audio", "kitchen"};
+    RetainedPublishCache cache;
+    Publications broker;
+    int mid = 0;
+    auto publish = [&](auto& topic, auto& payload) {
+        if (payload.empty()) broker.erase(topic);
+        else broker[topic] = payload;
+        return ++mid;
+    };
+    cache.update(discover(topics, state, players).retained, publish);
+    auto previous = broker;
+    SECTION("discovery prefix changes") { topics.prefix = "new-ha"; }
+    SECTION("base topic changes") { topics.base = "new-audio"; }
+    SECTION("reset removes advanced players") {
+        players.clear();
+        state["mode"] = "basic";
+    }
+    SECTION("disabled while offline") {
+        cache.invalidate();
+        cache.update({}, publish);
+        REQUIRE(broker.empty());
+        return;
+    }
+    auto expected = discover(topics, state, players).retained;
+    REQUIRE(previous != expected);
+    cache.invalidate();
+    cache.update(expected, publish);
+    REQUIRE(broker == expected);
 }
 
 TEST_CASE("HA device discovery maps commands only to known players and trigger channels") {

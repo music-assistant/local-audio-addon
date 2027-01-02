@@ -10,10 +10,18 @@ namespace manager {
 using Publications = std::map<std::string, std::string>;
 
 class RetainedPublishCache {
-    Publications sent_;
+    struct Entry {
+        std::string payload;
+        int deletion_mid{};
+    };
+    std::map<std::string, Entry> sent_;
 public:
+    // A successful QoS 1 publish returns its positive message id; zero means retry.
     void update(Publications next,
-                const std::function<bool(const std::string&, const std::string&)>& publish);
+                const std::function<int(const std::string&, const std::string&)>& publish);
+    void invalidate();
+    void acknowledge(int mid);
+    bool empty() const { return sent_.empty(); }
 };
 
 struct MqttCommand {
@@ -52,6 +60,7 @@ private:
     Snapshot snapshot_;
     Dispatch dispatch_;
     std::shared_ptr<Session> session_;
+    std::map<std::string, std::shared_ptr<Session>> retiring_;
     bool invalid_{};
 };
 }

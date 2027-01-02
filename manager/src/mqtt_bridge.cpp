@@ -16,15 +16,25 @@ using namespace std::chrono_literals;
 namespace asio = boost::asio;
 
 void RetainedPublishCache::update(Publications next,
-        const std::function<bool(const std::string&, const std::string&)>& publish) {
-    std::erase_if(sent_, [&](const auto& item) {
-        return !next.contains(item.first) && publish(item.first, "");
-    });
+        const std::function<int(const std::string&, const std::string&)>& publish) {
+    for (auto& [topic, entry] : sent_) {
+        if (!next.contains(topic) && !entry.deletion_mid)
+            entry.deletion_mid = publish(topic, "");
+    }
     for (auto& [topic, value] : next) {
         auto old = sent_.find(topic);
-        if (old != sent_.end() && old->second == value) continue;
-        if (publish(topic, value)) sent_[topic] = std::move(value);
+        if (old != sent_.end() && !old->second.deletion_mid && old->second.payload == value) continue;
+        if (publish(topic, value)) sent_[topic] = {std::move(value)};
     }
+}
+
+void RetainedPublishCache::invalidate() {
+    // The broker may have lost its state, or retained devices removed while offline.
+    for (auto& [topic, entry] : sent_) entry = {};
+}
+
+void RetainedPublishCache::acknowledge(int mid) {
+    std::erase_if(sent_, [mid](const auto& item) { return item.second.deletion_mid == mid; });
 }
 
 std::optional<MqttCommand> Discovery::command(const std::string& topic, std::string_view payload) const {
@@ -145,6 +155,7 @@ Discovery discover(const MqttTopics& topics, const json& status, const json& pla
 }
 
 struct MqttBridge::Session : std::enable_shared_from_this<Session> {
+    MqttBridge& owner;
     asio::io_context& io;
     std::shared_ptr<std::atomic_bool> resolving;
     std::shared_ptr<std::mutex> posting = std::make_shared<std::mutex>();
@@ -160,13 +171,13 @@ struct MqttBridge::Session : std::enable_shared_from_this<Session> {
     Discovery discovery;
     std::shared_ptr<mosquitto> client;
     std::chrono::seconds retry{1};
-    bool started{};
+    bool started{}, retiring{};
     std::mutex mutex;
     std::condition_variable ack;
     int offline_mid{};
 
     Session(MqttBridge& bridge, const json& config, std::string installation)
-        : io(bridge.io_), resolving(bridge.resolving_), timer(io), snapshot(bridge.snapshot_),
+        : owner(bridge), io(bridge.io_), resolving(bridge.resolving_), timer(io), snapshot(bridge.snapshot_),
           dispatch(bridge.dispatch_), host(config.at("host")),
           topics{config.at("discovery_prefix"), config.at("base_topic"), std::move(installation)},
           availability(topics.availability()),
@@ -209,7 +220,11 @@ struct MqttBridge::Session : std::enable_shared_from_this<Session> {
             if (mid == s.offline_mid) {
                 s.offline_mid = 0;
                 s.ack.notify_one();
-            }
+            } else s.post([mid](Session& current) {
+                current.cache.acknowledge(mid);
+                if (current.retiring && current.cache.empty())
+                    current.owner.retiring_.erase(current.status.at("broker").get<std::string>());
+            });
         });
     }
 
@@ -258,21 +273,26 @@ struct MqttBridge::Session : std::enable_shared_from_this<Session> {
         status["error"] = message;
     }
 
-    bool publish(const std::string& topic, const std::string& value) {
-        return !mosquitto_publish(client.get(), nullptr, topic.c_str(), value.size(), value.data(), 1, true);
+    int publish(const std::string& topic, const std::string& value) {
+        int mid{};
+        if (mosquitto_publish(client.get(), &mid, topic.c_str(), value.size(), value.data(), 1, true))
+            return 0;
+        return mid;
     }
 
     void connected() {
         status["status"] = "connected";
         status.erase("error");
-        cache = {};
-        mosquitto_subscribe(client.get(), nullptr, (topics.root() + "/+/+/set").c_str(), 1);
-        publish(availability, "online");
+        cache.invalidate();
+        if (!retiring) {
+            mosquitto_subscribe(client.get(), nullptr, (topics.root() + "/+/+/set").c_str(), 1);
+            publish(availability, "online");
+        }
         refresh();
     }
 
     void refresh() {
-        discovery = snapshot(topics);
+        discovery = retiring ? Discovery{} : snapshot(topics);
         cache.update(std::move(discovery.retained), [this](auto& t, auto& v) { return publish(t, v); });
         timer.expires_after(1s);
         timer.async_wait([weak = weak_from_this()](auto ec) {
@@ -300,19 +320,38 @@ MqttBridge::MqttBridge(asio::io_context& io, Snapshot snapshot, Dispatch dispatc
     : io_(io), snapshot_(std::move(snapshot)), dispatch_(std::move(dispatch)) {}
 
 void MqttBridge::reload(const std::filesystem::path& file) {
-    stop();
+    invalid_ = false;
+    std::shared_ptr<Session> next;
     try {
         auto config = mqtt_config(file);
-        if (!config.at("enabled").get<bool>()) return;
-        session_ = std::make_shared<Session>(*this, config, mqtt_installation(file.parent_path().parent_path()));
-        session_->connect();
+        if (config.at("enabled").get<bool>())
+            next = std::make_shared<Session>(*this, config, mqtt_installation(file.parent_path().parent_path()));
     } catch (const std::exception&) {
-        session_.reset();
         invalid_ = true;
     }
+    if (session_) {
+        if (!session_->cache.empty()) {
+            auto broker = session_->status.at("broker").get<std::string>();
+            retiring_[broker] = std::move(session_);
+        } else session_.reset();
+    }
+    // Transfer ownership on the same broker so a late tombstone cannot erase a new config.
+    if (next) {
+        auto old = retiring_.extract(next->status.at("broker").get<std::string>());
+        if (old) next->cache = std::move(old.mapped()->cache);
+    }
+    for (auto& [broker, old] : retiring_) {
+        if (old->retiring) continue;
+        old->retiring = true;
+        old->discovery = {};
+        if (old->status["status"] == "connected") old->refresh();
+    }
+    session_ = std::move(next);
+    if (session_) session_->connect();
 }
 
 void MqttBridge::stop() {
+    retiring_.clear();
     session_.reset();
     invalid_ = false;
 }
