@@ -320,7 +320,7 @@ AudioResponse AudioApi::sinks(std::string_view method, std::string_view path, co
         for (const auto& [name, def] : before) {
             auto item = describe(def);
             auto sink = live_sink(audio, name);
-            bool loaded = sink && def.owns(*sink) && def.duplicate_slave.empty();
+            bool loaded = sink && def.owns(*sink, audio) && def.duplicate_slave.empty();
             item["loaded"] = loaded;
             item["module_index"] = loaded ? json(sink->owner_module) : json(nullptr);
             item["live_volume"] = loaded ? json(sink->volume) : json(nullptr);
@@ -394,7 +394,7 @@ AudioResponse AudioApi::sinks(std::string_view method, std::string_view path, co
                 return {400, {{"error", name + " has unsupported option " + legacy->unsupported.at(name)}}};
             if (after.contains(name)) continue;
             auto def = legacy->sinks.at(name);
-            if (auto sink = live_sink(audio, name); sink && def.owns(*sink)) {
+            if (auto sink = live_sink(audio, name); sink && def.owns(*sink, audio)) {
                 def.volume = std::min(100u, sink->volume);
                 before[name] = def;
             }
