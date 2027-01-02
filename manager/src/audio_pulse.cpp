@@ -77,6 +77,11 @@ Source convert(const pa_source_info& info) {
             info.monitor_of_sink != PA_INVALID_INDEX, properties(info.proplist), info.index};
 }
 
+using Module = std::pair<uint32_t, std::string>;
+Module convert(const pa_module_info& info) {
+    return {info.index, text(info.name)};
+}
+
 // Expose the Pulse lock to condition_variable_any for deadline-bounded waits.
 struct Mainloop {
     pa_threaded_mainloop* loop = pa_threaded_mainloop_new();
@@ -137,13 +142,16 @@ public:
             || !sinks.complete
             || !wait(lock, pa_context_get_source_info_list(context_, collect<pa_source_info, Source>, &sources))
             || !sources.complete) return {};
+        List<Module> modules;
+        if (!wait(lock, pa_context_get_module_info_list(context_, collect<pa_module_info, Module>, &modules))
+            || !modules.complete) modules.items.clear();
         std::string default_sink;
         wait(lock, pa_context_get_server_info(context_,
             [](pa_context*, const pa_server_info* info, void* data) {
                 if (info) *static_cast<std::string*>(data) = text(info->default_sink_name);
             }, &default_sink));
         return {std::move(cards.items), std::move(sinks.items), std::move(sources.items), true,
-                std::move(default_sink)};
+                std::move(default_sink), {modules.items.begin(), modules.items.end()}};
     }
 
     std::optional<uint32_t> load_module(const std::string& name, const std::string& args) override {

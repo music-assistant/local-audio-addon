@@ -19,7 +19,7 @@ struct CustomSink {
     Names dependencies() const;
     void validate();
     std::string arguments() const;
-    bool owns(const Sink& sink) const;
+    bool owns(const Sink& sink, const AudioSnapshot& audio) const;
 };
 
 using Definitions = std::map<std::string, CustomSink>;

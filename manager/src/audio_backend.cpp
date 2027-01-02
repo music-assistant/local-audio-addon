@@ -103,13 +103,16 @@ std::optional<uint32_t> MockAudioBackend::load_module(const std::string& module,
     sink.state = "IDLE";
     sink.volume = 100;
     data_.sinks.push_back(sink);
+    data_.modules.emplace(sink.owner_module, module);
     return sink.owner_module;
 }
 
 bool MockAudioBackend::unload_module(uint32_t index) {
-    return index != UINT32_MAX && std::erase_if(data_.sinks, [&](const Sink& sink) {
+    if (!data_.modules.erase(index)) return false;
+    std::erase_if(data_.sinks, [&](const Sink& sink) {
         return sink.owner_module == index;
     });
+    return true;
 }
 
 bool MockAudioBackend::set_card_profile(const std::string& name, const std::string& profile) {

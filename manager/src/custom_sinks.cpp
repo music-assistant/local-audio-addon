@@ -68,8 +68,12 @@ std::string CustomSink::arguments() const {
         + " remix=" + (remix_explicit && remix ? "yes" : "no");
 }
 
-bool CustomSink::owns(const Sink& sink) const {
-    return sink.name == name && sink.owner_module != UINT32_MAX && sink.driver == module() + ".c";
+bool CustomSink::owns(const Sink& sink, const AudioSnapshot& audio) const {
+    if (sink.name != name || sink.owner_module == UINT32_MAX) return false;
+    if (sink.driver == module() + ".c") return true;
+    if (sink.driver != "PipeWire" || sink.card != UINT32_MAX) return false;
+    auto owner = audio.modules.find(sink.owner_module);
+    return owner != audio.modules.end() && owner->second == module();
 }
 
 const Sink* live_sink(const AudioSnapshot& audio, const std::string& name) {
@@ -269,7 +273,7 @@ void CustomSinks::restore(AudioSnapshot& audio, LogStore& logs) {
         auto& def = defs.at(name);
         auto problem = restore_problem(def, audio);
         if (auto sink = live_sink(audio, name)) {
-            if (!def.owns(*sink)) problem = "name already in use";
+            if (!def.owns(*sink, audio)) problem = "name already in use";
         } else if (problem.empty()) {
             if (load(def)) audio = backend_.snapshot();
             else problem = "failed to load or configure " + def.module();
@@ -281,7 +285,7 @@ void CustomSinks::restore(AudioSnapshot& audio, LogStore& logs) {
 
 bool CustomSinks::volume(const AudioSnapshot& audio, Definitions& defs, const std::string& name, int value) {
     auto sink = live_sink(audio, name);
-    if (!sink || !defs.at(name).owns(*sink)) return false;
+    if (!sink || !defs.at(name).owns(*sink, audio)) return false;
     auto limit = DeviceStore(path_.parent_path()).device(sink_id(audio, *sink)).max_volume;
     value = std::min(value, limit);
     if (!backend_.set_sink_volume(name, value)) return false;
@@ -320,13 +324,13 @@ unsigned CustomSinks::apply(const AudioSnapshot& audio, const Definitions& befor
     }
     for (const auto& name : changed) {
         auto sink = live_sink(audio, name);
-        if (sink && (!before.contains(name) || !before.at(name).owns(*sink))) return 409;
+        if (sink && (!before.contains(name) || !before.at(name).owns(*sink, audio))) return 409;
     }
     Names removed, added;
     auto rollback = [&] {
         for (auto it = added.rbegin(); it != added.rend(); ++it) {
             auto current = backend_.snapshot();
-            if (auto sink = live_sink(current, *it); sink && after.at(*it).owns(*sink))
+            if (auto sink = live_sink(current, *it); sink && after.at(*it).owns(*sink, current))
                 backend_.unload_module(sink->owner_module);
         }
         for (auto it = removed.rbegin(); it != removed.rend(); ++it) {

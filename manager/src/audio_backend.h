@@ -43,6 +43,7 @@ struct AudioSnapshot {
     std::vector<Source> sources;
     bool available = false;
     std::string default_sink;
+    std::map<uint32_t, std::string> modules;
 };
 enum class ToneResult { Ok, Busy, Unavailable };
 struct Tone {

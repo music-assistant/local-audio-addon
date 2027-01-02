@@ -16,6 +16,12 @@ struct Backend : MockAudioBackend {
     ToneResult result = ToneResult::Ok;
     size_t fail_at = 0;
     std::vector<unsigned> writes;
+    std::function<void(AudioSnapshot&)> adjust;
+    AudioSnapshot snapshot() override {
+        auto audio = MockAudioBackend::snapshot();
+        if (adjust) adjust(audio);
+        return audio;
+    }
     bool set_sink_volume(const std::string& name, unsigned value) override {
         writes.push_back(value);
         return MockAudioBackend::set_sink_volume(name, value);
@@ -83,6 +89,50 @@ TEST_CASE_METHOD(Sinks, "Remaps isolate mono, preserve spaces, and never trust m
     REQUIRE(post("desk/test-tone").status == 409);
     hardware.result = ToneResult::Unavailable;
     REQUIRE(post("desk/test-tone").status == 503);
+}
+
+TEST_CASE_METHOD(Sinks, "PipeWire remap and combine sinks follow their owner modules") {
+    hardware.adjust = [](AudioSnapshot& audio) {
+        for (auto& sink : audio.sinks) sink.driver = "PipeWire";
+    };
+    REQUIRE(post("remap", remap("desk", {"rear-left", "rear-right"})).status == 200);
+    REQUIRE(post("combine", {{"name", "rooms"}, {"slaves", {"desk", usb}}}).status == 200);
+    auto before = hardware.snapshot();
+    REQUIRE(hardware.set_sink_volume("desk", 42));
+    auto sinks = list()["sinks"];
+    REQUIRE(sinks.size() == 2);
+    for (auto& item : sinks) {
+        auto sink = live_sink(before, item.at("name"));
+        REQUIRE(sink);
+        REQUIRE(item["loaded"] == true);
+        REQUIRE(item["module_index"] == sink->owner_module);
+        REQUIRE(item["live_volume"] == (sink->name == "desk" ? 42 : sink->volume));
+    }
+    REQUIRE(post("desk/reload").status == 200);
+    auto after = hardware.snapshot();
+    REQUIRE(after.modules.size() == 2);
+    for (auto& [index, module] : before.modules) REQUIRE_FALSE(after.modules.contains(index));
+    REQUIRE(api.request("DELETE", "/api/sinks/rooms", "").status == 200);
+    REQUIRE(api.request("DELETE", "/api/sinks/desk", "").status == 200);
+    REQUIRE(hardware.snapshot().modules.empty());
+}
+
+TEST_CASE_METHOD(Sinks, "Unrelated PipeWire sinks are not claimed or unloaded") {
+    REQUIRE(post("remap", remap("desk")).status == 200);
+    auto audio = hardware.snapshot();
+    auto& sink = audio.sinks.back();
+    sink.driver = "PipeWire";
+    SECTION("missing owner") { audio.modules.clear(); }
+    SECTION("different module") { audio.modules.at(sink.owner_module) = "module-null-sink"; }
+    SECTION("hardware card") { sink.card = 1; }
+    hardware.adjust = [&](AudioSnapshot& snapshot) { snapshot = audio; };
+    auto item = list()["sinks"].front();
+    REQUIRE(item["loaded"] == false);
+    REQUIRE(item.at("module_index").is_null());
+    REQUIRE(item.at("live_volume").is_null());
+    REQUIRE(post("desk/reload").status == 409);
+    REQUIRE(api.request("DELETE", "/api/sinks/desk", "").status == 409);
+    REQUIRE(hardware.MockAudioBackend::snapshot().modules.contains(sink.owner_module));
 }
 
 TEST_CASE_METHOD(Sinks, "Batch detects multichannel pairs, suffixes collisions and skips repeats") {

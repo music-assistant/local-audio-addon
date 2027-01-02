@@ -586,6 +586,51 @@ struct FakeControl {
     }
 };
 
+TEST_CASE_METHOD(Fixture, "Setup wizard autostart controls player launch and persisted enabled state") {
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    auto device = json::parse(get("/api/devices").body()).front()["sink"]["name"];
+    json body{{"name", "Desk"}, {"device", device}, {"autostart", true}, {"auto_resume", false}};
+    SECTION("start immediately") {}
+    SECTION("save stopped") { body["autostart"] = false; }
+    SECTION("reject non-boolean") {
+        body["autostart"] = "false";
+        REQUIRE(get("/api/players", false, http::verb::post, body.dump()).result_int() == 400);
+        return;
+    }
+    auto response = get("/api/players", false, http::verb::post, body.dump());
+    REQUIRE(response.result_int() == 201);
+    auto player = json::parse(response.body());
+    auto id = player.at("id").get<std::string>();
+    bool start = body.at("autostart");
+    REQUIRE(player["running"] == start);
+    REQUIRE(player["enabled"] == start);
+    auto saved = YAML::LoadFile(std::filesystem::path(data) / "advanced/players.yaml");
+    bool found = false;
+    for (auto entry : saved) {
+        if (entry["id"].as<std::string>() != id) continue;
+        found = true;
+        REQUIRE(entry["enabled"].as<bool>() == start);
+    }
+    REQUIRE(found);
+    auto updated = get("/api/players/" + id, false, http::verb::put, json{{"autostart", !start}}.dump());
+    REQUIRE(updated.result_int() == 200);
+    REQUIRE(json::parse(updated.body())["running"] == !start);
+}
+
+TEST_CASE_METHOD(Fixture, "Line-ins accept autostart and enabled without opening other update fields") {
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    auto created = get("/api/line-ins", false, http::verb::post,
+        R"({"id":"usb","name":"Turntable","source":"alsa_input.usb-LineIn","autostart":false})");
+    REQUIRE(created.result_int() == 201);
+    REQUIRE(json::parse(created.body())["running"] == false);
+    auto put = [&](std::string body) { return get("/api/line-ins/usb", false, http::verb::put, body); };
+    REQUIRE(put(R"({"autostart":1})").result_int() == 400);
+    REQUIRE(put(R"({"name":"Other"})").result_int() == 400);
+    REQUIRE(put(R"({"enabled":true,"autostart":false})").result_int() == 400);
+    REQUIRE(json::parse(put(R"({"autostart":true})").body())["running"] == true);
+    REQUIRE(json::parse(put(R"({"enabled":false})").body())["running"] == false);
+}
+
 TEST_CASE_METHOD(Fixture, "Player controls use v1.0.1 commands and ordered device preferences") {
     REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
     FakeControl control(std::string(data) + "/run/socket/desk.sock");
