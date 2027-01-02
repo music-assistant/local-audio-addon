@@ -188,7 +188,7 @@ it('selects Basic mode and persists theme changes across mounts', async () => {
   await nextTick()
   expect(wrapper.text()).not.toContain('Home Assistant')
   expect(wrapper.findAll('.notice')).toHaveLength(1)
-  expect(basic.text()).toContain("You can't make changes from this page")
+  expect(basic.text()).toContain('This standalone instance is read-only')
   expect(document.documentElement.dataset.theme).toBe('dark')
   await wrapper.get('[aria-label="Use light theme"]').trigger('click')
   expect(document.documentElement.dataset.theme).toBe('light')
