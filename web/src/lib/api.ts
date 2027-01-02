@@ -12,6 +12,11 @@ export interface Player {
   bit_depth?: number | null
   channels?: number | null
   output_delay_ms?: number | null
+  buffer_ms?: number | null
+  client_id?: string
+  server_id?: string
+  trust?: string
+  paired_servers?: number | null
   player_volume?: number | null
   player_muted?: boolean
   title?: string

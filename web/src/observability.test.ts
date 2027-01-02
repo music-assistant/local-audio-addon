@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick, ref, type Component } from 'vue'
 import { managerKey } from './composables/useManagerStream'
-import { apiUrl } from './lib/api'
+import { apiUrl, type Player } from './lib/api'
 import LogsView from './views/LogsView.vue'
 import PlayersView from './views/PlayersView.vue'
 import SettingsView from './views/SettingsView.vue'
@@ -12,7 +12,7 @@ const mqtt = {
   enabled: false, host: 'broker', port: 1883, username: 'user', password_set: true,
   use_tls: false, discovery_prefix: 'homeassistant', base_topic: 'audio',
 }
-const player = { id: 'desk', name: 'Desk', running: true, connected: true }
+const player = { id: 'desk', name: 'Desk', running: true, connected: true, streaming: false }
 const log = { timestamp: '12:00', level: 'info', category: 'http', source: 'manager', message: 'Listening' }
 
 let socket: Socket
@@ -58,10 +58,10 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function render(component: Component, read_only = false) {
+async function render(component: Component, read_only = false, players = ref<Player[]>([player])) {
   const manager = {
     status: ref({ mode: 'advanced', read_only, players_count: 2 }), hardwareRevision: ref(0),
-    players: ref([player]), previews: ref(new Map()),
+    players, previews: ref(new Map()),
   }
   const wrapper = mount(component, { attachTo: document.body, global: { provide: { [managerKey]: manager } } })
   await flushPromises()
@@ -164,6 +164,28 @@ it('fetches player stats only on demand and explains unavailable sync data', asy
   const dialog = document.querySelector('[role=dialog]')!
   for (const text of ['FLAC', '48 kHz', '24-bit', '2 ch', '120 ms', '0 ms', 'desk-client', 'home',
     'Connected', 'paired', 'requires sendspin-cli update']) expect(dialog.textContent).toContain(text)
+})
+
+it('updates open stats from live snapshots and ignores a late initial response', async () => {
+  const players = ref<Player[]>([player])
+  await render(PlayersView, true, players)
+  let resolve!: (response: Response) => void
+  vi.mocked(fetch).mockReturnValueOnce(new Promise(done => { resolve = done }))
+  await click('Stats for Nerds')
+  const dialog = document.querySelector('[role=dialog]')!
+  players.value = [{ ...player, streaming: true, codec: 'opus', sample_rate: 44100, buffer_ms: 350 }]
+  await nextTick()
+  resolve(Response.json({ ...player, codec: 'flac' }))
+  await flushPromises()
+  expect(dialog.textContent).toContain('OPUS / 44.1 kHz')
+  expect(dialog.textContent).toContain('350 ms')
+  expect(dialog.textContent).toContain('Playing')
+  players.value = [{ ...player, running: false, connected: false }]
+  await nextTick()
+  expect(dialog.textContent).toContain('Disconnected')
+  expect(dialog.textContent).toContain('Stopped')
+  expect(dialog.textContent).toContain('No active format')
+  expect(dialog.textContent).not.toContain('OPUS')
 })
 
 it('estimates Pi 4 RAM live, validates ports and saves the global buffer and sink reset', async () => {

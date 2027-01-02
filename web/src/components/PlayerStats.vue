@@ -1,22 +1,23 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, shallowRef, ref, watch } from 'vue'
 import { request, type Player } from '@/lib/api'
 import { format, playerState } from '@/lib/display'
+import { useManager } from '@/composables/useManagerStream'
 
-interface Stats extends Player {
-  buffer_ms?: number | null
-  client_id?: string
-  server_id?: string
-  trust?: string
-  paired_servers?: number | null
-}
 const props = defineProps<{ id: string }>()
-const stats = ref<Stats>()
+const { players } = useManager()
+const stats = shallowRef<Player>()
 const error = ref('')
+watch(() => players.value.find(player => player.id === props.id), player => {
+  // Snapshots are complete. Replacing rather than merging clears stale format and pairing data.
+  stats.value = player
+  error.value = ''
+})
 onMounted(async () => {
   try {
-    stats.value = await request<Stats>(`players/${encodeURIComponent(props.id)}/stats`)
-  } catch (e) { error.value = String(e) }
+    const initial = await request<Player>(`players/${encodeURIComponent(props.id)}/stats`)
+    stats.value ??= initial
+  } catch (e) { if (!stats.value) error.value = String(e) }
 })
 </script>
 
