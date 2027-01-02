@@ -86,39 +86,11 @@ restarted.
 
 ### 5.1 and 7.1
 
-Music Assistant can play 5.1 and 7.1 when the sound card uses a profile with that many channels. Most cards start on a stereo profile. In Advanced Mode, manage profiles in the web interface.
+For 5.1 or 7.1 playback, the selected output must expose six or eight channels. If the card uses a stereo profile, go to **Open Web UI -> Sound Cards** in Advanced Mode and select the matching PulseAudio surround profile. This affects every app on the host. For HDMI, connect and turn on the receiver first.
 
-In Basic Mode, **Output card profile** switches the card at startup. Set it to the card's name and the profile's, separated by a colon:
+Changing profiles can rename the output. If you selected it in the **Audio** panel, select the new output there and restart the app. Run `ha audio reload` if the new output isn't listed.
 
-```text
-alsa_card.pci-0000_00_1f.3:output:hdmi-surround
-```
-
-`output:hdmi-surround` is 5.1 over HDMI and `output:hdmi-surround71` is 7.1; on
-an analog card they are `output:analog-surround-51` and
-`output:analog-surround-71`. `ha audio info` lists the names your machine has. Set
-a name that is not there, and the log lists the profiles that would work. The app
-only switches to a profile that is available and keeps the card's current input.
-Over HDMI, that means the receiver has to be connected and on.
-
-The output has a new name after the switch. If you picked an output in the
-**Audio** panel, nothing plays until you pick the new one there and restart the
-app. Run `ha audio reload` first, or the panel may not list it yet.
-
-Music Assistant 2.12 or later then offers 5.1 or 7.1, whichever the profile has,
-in this player's **Output channel mode** setting. While that setting is on stereo,
-PulseAudio spreads the stereo sound over the other speakers as well.
-
-An S/PDIF output, optical or coaxial, carries stereo only: 5.1 over S/PDIF has to
-be compressed, and this app plays uncompressed audio.
-
-To use **Input card profile** on the same card, give it the same output with the
-input added, such as `output:hdmi-surround+input:analog-stereo`.
-
-This changes the card for **every app and add-on** on this machine, not just this
-one, and Home Assistant keeps the change across restarts. To undo it, empty the
-setting and run `ha audio profile --card <card> --name <profile>` with the
-previous profile, which the log names when it switches.
+In Music Assistant 2.12 or later, select 5.1 or 7.1 in the player's **Output channel mode** setting. S/PDIF supports only stereo here because the app sends uncompressed audio.
 
 ### Direct hardware output is not available here
 
@@ -176,8 +148,7 @@ and keeps the card's current output, so the speakers keep playing.
 
 This changes the card for **every app and add-on** on this machine, not just this
 one, and Home Assistant keeps the change across restarts. To undo it, empty the
-setting and run `ha audio profile --card <card> --name <profile>` with the
-previous profile, which the log names when it switches.
+setting and pick the card's previous profile in the Home Assistant **Audio** panel.
 
 Music Assistant must not get its own audio back, so this app refuses to capture the
 output it plays to. `audio_panel` also refuses to fall back on capturing what this

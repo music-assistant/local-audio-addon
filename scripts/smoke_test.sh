@@ -670,7 +670,7 @@ retire_player() {
 start_player() {
     local name='' output='' log_level='' server='' apparmor='' stream='' data=''
     local buffer_ms='' port='' web_port='' audio_format='' legacy_id='' allow_unpaired='' input='' input_source=''
-    local input_card_profile='' output_card_profile='' pulse=''
+    local input_card_profile='' pulse=''
     local hook_start='' hook_stop=''
     local local_pairing='' local_pairing_port='' local_pairing_address='' socket_dir='' user_id='' user_group=''
     local keep_output_alive='' release_device='' alsa_mixer='' alsa_mixer_curve=''
@@ -695,7 +695,6 @@ start_player() {
             input) input=$value ;;
             input_source) input_source=$value ;;
             input_card_profile) input_card_profile=$value ;;
-            output_card_profile) output_card_profile=$value ;;
             pulse) pulse=$value ;;
             hook_start) hook_start=$value ;;
             hook_stop) hook_stop=$value ;;
@@ -796,7 +795,7 @@ start_player() {
         start_supervisor "name=$name" "output=$output" "log_level=$log_level" \
             "server=$server" "buffer_ms=$buffer_ms" "port=$port" "audio_format=$audio_format" \
             "allow_unpaired=$allow_unpaired" "input=$input" "input_source=$input_source" \
-            "input_card_profile=$input_card_profile" "output_card_profile=$output_card_profile" \
+            "input_card_profile=$input_card_profile" \
             "hook_start=$hook_start" "hook_stop=$hook_stop" \
             "local_pairing=$local_pairing" "local_pairing_port=$local_pairing_port" \
             "keep_output_alive=$keep_output_alive" "release_device=$release_device" \
@@ -1917,7 +1916,6 @@ check_input() {
     refute_config_line "$container" '^input' 'with no input written'
 
     check_input_card_profile
-    check_output_card_profile
 }
 
 # Against the stand-in pactl, which answers as an unplugged HDA card on an output-only profile.
@@ -1972,50 +1970,6 @@ check_input_card_profile() {
         *send-message*) fail "the profile was made sticky -- calls: $calls" ;;
         *) pass 'and never made sticky' ;;
     esac
-}
-
-# With an input profile on the same card, so that the order of the two is asserted too.
-check_output_card_profile() {
-    local container
-    local card=alsa_card.pci-0000_00_1f.3
-    local surround=output:analog-surround-51
-    local both=$surround+input:analog-stereo
-
-    step 'an output card profile that does not exist'
-    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" 'pulse=fake' \
-        "output_card_profile=$card:output:nope"
-    container=$PLAYER
-    assert_log "$container" \
-        "Not switching $card to output:nope for the audio output: $card has no profile called output:nope." \
-        'it is refused with a line naming it'
-    assert_log "$container" "Profiles on $card that keep its input and change its output: $surround" \
-        'and the line after names the one that would work'
-    assert_log "$container" 'listening on port 8928' 'and the player runs regardless'
-    case $(pactl_calls_of "$container") in
-        *set-card-profile*) fail 'a refused profile was switched to anyway' ;;
-        *) pass 'with no switch attempted' ;;
-    esac
-
-    step 'an output and an input card profile on one card'
-    start_player 'output=null' "log_level=$PLAYER_LOG_LEVEL" 'input=audio_panel' 'pulse=fake' \
-        "output_card_profile=$card:$surround" "input_card_profile=$card:$both"
-    container=$PLAYER
-    assert_log "$container" "Switching $card from output:analog-stereo to $surround for the audio output." \
-        'the output is switched'
-    assert_log "$container" 'Its output has a new name now.' 'the log says the output has another name'
-    assert_log "$container" 'Playing through sink #0, alsa_output.pci-0000_00_1f.3.analog-surround-51 ' \
-        'the output check reads the sink the switch made'
-    assert_log "$container" "Switching $card from $surround to $both for the audio input." \
-        'and the input is then added to it'
-    assert_log "$container" "$card is now on $both." 'which leaves the card on both'
-
-    # The card keeps its profile while the player restarts.
-    docker stop --timeout "$STOP_TIMEOUT_S" "$container" >/dev/null || fail 'could not stop the player'
-    docker start "$container" >/dev/null || fail 'could not start the player again'
-    assert_log "$container" "$card is already on $both, so nothing is switched for the audio output." \
-        'the next start leaves the output alone'
-    assert_log "$container" "$card is already on $both, so nothing is switched for the audio input." \
-        'and the input'
 }
 
 # ==============================================================================

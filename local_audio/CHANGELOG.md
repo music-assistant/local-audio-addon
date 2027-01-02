@@ -2,8 +2,7 @@
 
 ## 0.4.3
 
-- With Music Assistant 2.12 or later, the player can play 5.1 and 7.1 on a compatible sound card. In Basic Mode, use **Output card profile** to select a surround profile at startup (#74).
-- The log no longer says that PulseAudio plays to another output when the one picked in the **Audio** panel is gone: nothing plays until another is picked.
+- With Music Assistant 2.12 or later, the player can play 5.1 and 7.1 on a compatible sound card. If needed, select a PulseAudio surround profile in Advanced Mode under **Open Web UI -> Sound Cards** (#74).
 
 ## 0.4.2
 

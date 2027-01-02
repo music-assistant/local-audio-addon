@@ -5,13 +5,6 @@ source /usr/lib/sendspin-cli/common.sh
 
 sendspin::decide_daemons
 
-# Ahead of the input's card switch in sendspin-cli/run, which adds an input to
-# whatever output the card is on, and of the check below, which then reads the
-# sink the switch made.
-if [ -n "${SUPERVISOR_TOKEN:-}" ]; then
-    sendspin::apply_card_profile output "${SENDSPIN_OUTPUT_CARD_PROFILE}" || true
-fi
-
 # Last, and guarded even though every path inside already returns success: a
 # boot must not turn on whether PulseAudio answered.
 sendspin::check_output_is_audible || true
