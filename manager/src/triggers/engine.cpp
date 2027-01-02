@@ -70,17 +70,19 @@ static json board_config(const json& input) {
     return board;
 }
 
-static json read_config(const YAML::Node& node, std::string_view key = "") {
+static json read_config(const YAML::Node& node, std::string_view key = "", int depth = 0) {
+    // Stop recursive aliases at the deepest field (a custom sink name).
+    require(depth <= 6);
     if (node.IsSequence()) {
         auto result = json::array();
-        for (auto value : node) result.push_back(read_config(value, key));
+        for (auto value : node) result.push_back(read_config(value, key, depth + 1));
         return result;
     }
     if (node.IsMap()) {
         auto result = json::object();
         for (auto item : node) {
             auto field = item.first.as<std::string>();
-            result[field] = read_config(item.second, field);
+            result[field] = read_config(item.second, field, depth + 1);
         }
         return result;
     }

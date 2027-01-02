@@ -11,13 +11,14 @@ import BoardCard from '@/components/triggers/BoardCard.vue'
 
 const { status } = useManager()
 const advanced = computed(() => status.value?.mode === 'advanced')
+const ready = computed(() => advanced.value && status.value?.triggers_ready !== false)
 const { data, error: sinkError } = useSinks()
 const { locked, busy, error, run } = useAudioAction(true)
 const disabled = computed(() => locked.value || busy.value)
 const state = ref<TriggerState>()
 const retry = ref(0)
 
-watch([advanced, retry], async ([active], _, cleanup) => {
+watch([ready, retry], async ([active], _, cleanup) => {
   state.value = undefined
   error.value = ''
   if (!active) return

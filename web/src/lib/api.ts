@@ -32,6 +32,7 @@ export interface Status {
   rss_bytes: number
   read_only: boolean
   triggers?: TriggerState<TriggerLiveChannel>
+  triggers_ready?: boolean
 }
 
 export interface TriggerDevice {

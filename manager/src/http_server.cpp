@@ -35,6 +35,7 @@ json HttpServer::status() const {
             {"mode", advanced_.mode()},
             {"startup", advanced_.startup()},
             {"triggers", advanced_.trigger_state()},
+            {"triggers_ready", advanced_.triggers_ready()},
             {"startup_error", advanced_.startup_error()},
             {"players_count", advanced_.player_count()},
             {"basic_player", basic_mode() ? supervisor_->basic_summary() : json(nullptr)},
@@ -282,8 +283,13 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
             try {
                 auto result = co_await asio::co_spawn(audio_worker_,
                     audio_request(request.method_string(), decode(path), request.body()), use_awaitable);
-                if (method == http::verb::delete_ && result.status == 200 && path.starts_with("/api/sinks/"))
-                    co_await advanced_.remove_sink(decode(path.substr(11)));
+                if (method == http::verb::delete_ && result.status == 200 && path.starts_with("/api/sinks/")) {
+                    try {
+                        co_await advanced_.remove_sink(result.body.at("names").at(0).get<std::string>());
+                    } catch (const std::exception&) {
+                        result = {503, {{"error", "Sink deleted but trigger settings could not be saved"}}};
+                    }
+                }
                 response.result(result.status);
                 response.body() = result.body.dump(-1, ' ', false, json::error_handler_t::replace);
             } catch (const std::invalid_argument&) {

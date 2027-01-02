@@ -17,6 +17,7 @@ public:
     nlohmann::json startup() const { return phases_; }
     nlohmann::json players(bool sources = false) const;
     const nlohmann::json& trigger_state() const { return trigger_state_; }
+    bool triggers_ready() const { return triggers_ready_; }
     boost::asio::awaitable<void> remove_sink(std::string name);
     std::string_view mode() const {
         if (!startup_error_.empty()) return "error";

@@ -19,19 +19,29 @@ const gpio = { id: 'GPIO:00000002', type: 'gpio', name: 'Header', channel_count:
 enableAutoUnmount(afterEach)
 afterEach(() => vi.unstubAllGlobals())
 
-async function render(read_only = false, mode = 'advanced') {
+async function render(read_only = false, mode = 'advanced', triggers_ready = true) {
   vi.stubGlobal('fetch', vi.fn(async (url: URL) => {
     if (url.pathname.endsWith('/sinks')) return Response.json({ sinks: [{ name: 'left' }, { name: 'right' }] })
     if (url.pathname.endsWith('/discover')) return Response.json([gpio])
     return Response.json({ enabled: true, boards: [board] })
   }))
-  const status = ref<{ mode: string, read_only: boolean, triggers?: TriggerState<TriggerLiveChannel> }>({ mode, read_only })
+  const status = ref<{ mode: string, read_only: boolean, triggers_ready: boolean, triggers?: TriggerState<TriggerLiveChannel> }>(
+    { mode, read_only, triggers_ready },
+  )
   const wrapper = mount(TriggersView, {
     attachTo: document.body, global: { provide: { [managerKey]: { status, hardwareRevision: ref(0) } } },
   })
   await flushPromises()
   return { wrapper, status }
 }
+
+it('loads saved boards only after trigger startup completes', async () => {
+  const { wrapper, status } = await render(false, 'advanced', false)
+  expect(wrapper.text()).toContain('Loading triggers')
+  status.value.triggers_ready = true
+  await flushPromises()
+  expect(wrapper.text()).toContain('Studio')
+})
 
 function button(text: string) {
   const match = Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === text)
