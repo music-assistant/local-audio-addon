@@ -9,6 +9,7 @@ public:
     Advanced(boost::asio::io_context&, const ConfigPaths&, ProcessSupervisor&,
              boost::asio::thread_pool&, std::optional<AudioApi>&, std::shared_ptr<LogStore>);
     ~Advanced();
+    void shutdown_triggers();
     void start(std::function<void()> progress);
     void changed(bool hardware = false);
     void on_trigger(TriggerEvents::Callback callback) { trigger_ = std::move(callback); }

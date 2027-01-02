@@ -123,7 +123,10 @@ public:
         return levels;
     }
 
-    void set(int channel, bool on) override {
+    void set(int channel, bool on, CommandWindow window) override {
+        using namespace std::chrono;
+        auto timeout = duration_cast<milliseconds>(window.deadline - Clock::now());
+        device_->usb_read_timeout = device_->usb_write_timeout = std::clamp(timeout, 1ms, 250ms).count();
         auto mask = protocol::ftdi_mask(channels_, channel);
         uint8_t pins{};
         if (ftdi_read_pins(device_.get(), &pins) < 0)
@@ -154,7 +157,7 @@ public:
         return report[8];
     }
 
-    void set(int channel, bool on) override {
+    void set(int channel, bool on, CommandWindow) override {
         check_channel(channel, channels_);
         uint8_t report[9]{0, uint8_t(on ? 0xff : 0xfd), uint8_t(channel)};
         if (hid_send_feature_report(device_.get(), report, sizeof report) != 9)
@@ -193,11 +196,11 @@ public:
             throw std::runtime_error("Cannot write serial relay");
     }
 
-    std::string query(std::string_view command) {
+    std::string query(std::string_view command, Clock::time_point deadline = Clock::time_point::max()) {
         using namespace std::chrono;
         send(command);
         std::string reply;
-        auto end = steady_clock::now() + milliseconds(300);
+        auto end = std::min(deadline, steady_clock::now() + milliseconds(300));
         pollfd pfd{port_.fd, POLLIN, 0};
         while (reply.size() < 256) {
             int wait = duration_cast<milliseconds>(end - steady_clock::now()).count();
@@ -222,9 +225,9 @@ public:
     ModbusRelayBoard(std::unique_ptr<Serial> serial, uint16_t levels)
         : serial_(std::move(serial)), levels_(levels) {}
     uint16_t initial_levels() override { return levels_; }
-    void set(int channel, bool on) override {
+    void set(int channel, bool on, CommandWindow window) override {
         auto command = protocol::modbus_write(channel, on);
-        if (serial_->query(command) != command)
+        if (serial_->query(command, window.deadline) != command)
             throw std::runtime_error("Invalid Modbus relay acknowledgement");
     }
 };
@@ -237,7 +240,7 @@ public:
     LcusRelayBoard(std::unique_ptr<Serial> serial, int count, uint16_t levels)
         : serial_(std::move(serial)), channels_(count), levels_(levels) {}
     uint16_t initial_levels() override { return levels_; }
-    void set(int channel, bool on) override {
+    void set(int channel, bool on, CommandWindow) override {
         check_channel(channel, channels_);
         auto frame = protocol::lcus_frame(channel, on);
         serial_->send({reinterpret_cast<const char*>(frame.data()), frame.size()});
@@ -294,7 +297,7 @@ public:
         return values.bits;
     }
 
-    void set(int channel, bool on) override {
+    void set(int channel, bool on, CommandWindow) override {
         check_channel(channel, channels_);
         gpio_v2_line_values values{};
         values.mask = 1ULL << (channel - 1);

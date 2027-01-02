@@ -14,7 +14,8 @@ class VirtualRelayBoard final : public IRelayBoard {
 public:
     explicit VirtualRelayBoard(const json& board) : channels_(board.at("channels")) {}
 
-    void set(int channel, bool on) override {
+    void set(int channel, bool on, CommandWindow window) override {
+        using namespace std::chrono;
         const auto url = channels_.at(channel - 1).at(on ? "webhook_on_url" : "webhook_off_url")
             .get<std::string>();
         if (url.empty()) return;
@@ -23,12 +24,27 @@ public:
         curl_easy_setopt(request.get(), CURLOPT_URL, url.c_str());
         curl_easy_setopt(request.get(), CURLOPT_PROTOCOLS_STR, "http,https");
         curl_easy_setopt(request.get(), CURLOPT_NOSIGNAL, 1L);
-        curl_easy_setopt(request.get(), CURLOPT_TIMEOUT_MS, 3000L);
+        auto remaining = duration_cast<milliseconds>(window.deadline - Clock::now());
+        if (remaining < 1ms) throw std::runtime_error("Webhook deadline expired");
+        curl_easy_setopt(request.get(), CURLOPT_TIMEOUT_MS, long(std::min(remaining, 3000ms).count()));
         curl_easy_setopt(request.get(), CURLOPT_POSTFIELDS, "");
         curl_easy_setopt(request.get(), CURLOPT_FAILONERROR, 1L);
         curl_easy_setopt(request.get(), CURLOPT_WRITEFUNCTION,
             +[](char*, size_t size, size_t count, void*) { return size * count; });
-        if (curl_easy_perform(request.get()) != CURLE_OK)
+        // A signal must interrupt even a webhook already waiting for a response.
+        std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)> multi(curl_multi_init(), curl_multi_cleanup);
+        if (!multi || curl_multi_add_handle(multi.get(), request.get()) != CURLM_OK)
+            throw std::runtime_error("Cannot initialize webhook transfer");
+        int running = 0;
+        while (!window.cancel.stop_requested() &&
+               curl_multi_perform(multi.get(), &running) == CURLM_OK && running) {
+            if (curl_multi_poll(multi.get(), nullptr, 0, 50, nullptr) != CURLM_OK) break;
+        }
+        int pending{};
+        auto* message = curl_multi_info_read(multi.get(), &pending);
+        bool ok = message && message->msg == CURLMSG_DONE && message->data.result == CURLE_OK;
+        curl_multi_remove_handle(multi.get(), request.get());
+        if (!ok)
             throw std::runtime_error("Webhook failed");
     }
 };

@@ -2,6 +2,7 @@
 #include "triggers/hardware.h"
 #include <catch2/catch_test_macros.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/ip/tcp.hpp>
 #include <future>
 
 using namespace manager::triggers;
@@ -32,7 +33,7 @@ TEST_CASE_METHOD(RelayFixture, "FTDI initialization failures are visible in mana
 TEST_CASE_METHOD(RelayFixture, "Failed OFF retries on the timer without disabling other channels or leaking URLs") {
     struct Flaky : IRelayBoard {
         int failures = 2;
-        void set(int channel, bool on) override {
+        void set(int channel, bool on, CommandWindow) override {
             if (channel == 1 && !on && failures-- > 0)
                 throw std::runtime_error("https://user:secret@host/?token=private");
         }
@@ -84,6 +85,44 @@ TEST_CASE_METHOD(RelayFixture, "Playback supersedes a pending failed OFF even wh
     REQUIRE(ch.active);
 }
 
+TEST_CASE_METHOD(RelayFixture, "Shutdown reaches hardware first and shares one deadline across slow webhooks") {
+    using boost::asio::ip::tcp;
+    boost::asio::io_context io;
+    tcp::acceptor listener(io, {boost::asio::ip::address_v4::loopback(), 0});
+    listener.non_blocking(true);
+    auto url = "http://127.0.0.1:" + std::to_string(listener.local_endpoint().port());
+    struct Physical : IRelayBoard {
+        Clock::time_point& switched;
+        explicit Physical(Clock::time_point& switched) : switched(switched) {}
+        void set(int, bool, CommandWindow) override { switched = Clock::now(); }
+    };
+    Clock::time_point switched{};
+    Engine engine(pool, path, true, [](json) {},
+        [&](const json& config, bool) -> std::unique_ptr<IRelayBoard> {
+            if (config.at("type") == "virtual") return open_board(config, false);
+            return std::make_unique<Physical>(switched);
+        }, logs);
+    engine.request("PUT", "/api/triggers/enabled", {{"enabled", true}}, true);
+    json config{{"type", "virtual"}, {"channel_count", 1}, {"startup_behavior", "NoChange"},
+                {"channels", json::array({{{"webhook_off_url", url}}})}};
+    for (int i = 0; i < 2; ++i)
+        REQUIRE(engine.request("POST", "/api/triggers/boards", config, true).status == 200);
+    json gpio{{"type", "gpio"}, {"id", "GPIO:00000001"}, {"lines", {12}}, {"startup_behavior", "NoChange"}};
+    REQUIRE(engine.request("POST", "/api/triggers/boards", gpio, true).status == 200);
+    auto start = Clock::now();
+    engine.interrupt();
+    engine.shutdown();
+    CHECK(switched >= start);
+    CHECK(switched - start < 200ms);
+    CHECK(Clock::now() - start < 900ms);
+    for (int i = 0; i < 2; ++i) {
+        boost::system::error_code ec;
+        auto socket = listener.accept(ec);
+        REQUIRE_FALSE(ec);
+    }
+    REQUIRE(logs->recent().size() == 2);
+}
+
 TEST_CASE("Trigger union cancels a delayed start and counts down only after the last stop") {
     Channel ch;
     json config{{"custom_sink_names", {"a", "b"}}, {"on_delay_seconds", 0.3}, {"off_delay_seconds", 60}};
@@ -118,7 +157,7 @@ TEST_CASE_METHOD(RelayFixture, "NoChange reconnect uses fresh levels and re-ener
         int& writes;
         explicit Gpio(int& writes) : writes(writes) {}
         uint16_t initial_levels() override { return 2; }
-        void set(int channel, bool on) override {
+        void set(int channel, bool on, CommandWindow) override {
             REQUIRE(channel == 1);
             REQUIRE(on);
             ++writes;
@@ -156,7 +195,7 @@ TEST_CASE("Relay lifecycle, overrides and sink removal survive a configuration r
     struct Recorder : IRelayBoard {
         std::vector<bool>& writes;
         explicit Recorder(std::vector<bool>& writes) : writes(writes) {}
-        void set(int, bool value) override { writes.push_back(value); }
+        void set(int, bool value, CommandWindow) override { writes.push_back(value); }
     };
     char dir[] = "/tmp/manager-relays-XXXXXX";
     auto path = std::filesystem::path(mkdtemp(dir)) / "triggers.yaml";

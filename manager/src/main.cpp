@@ -18,8 +18,11 @@ int main(int argc, char** argv) try {
         result = code;
         io.stop();
     });
-    signals.async_wait([&](auto, int) { supervisor->stop_all(); });
     std::optional<manager::HttpServer> server;
+    signals.async_wait([&](auto, int) {
+        if (server) server->shutdown_triggers();
+        supervisor->stop_all();
+    });
     try {
         server.emplace(io, config, logs, supervisor);
         logs->append({{}, "info", "startup", "manager", "Listening on " + config.host + ":" +

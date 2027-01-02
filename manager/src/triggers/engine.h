@@ -7,7 +7,6 @@
 #include <set>
 
 namespace manager::triggers {
-using Clock = std::chrono::steady_clock;
 struct Channel {
     bool power{}, active{}, forced{};
     Clock::time_point due = Clock::time_point::max();
@@ -24,6 +23,7 @@ class Engine {
     struct Board {
         std::string id;
         std::shared_ptr<LogStore> logs;
+        std::stop_token cancel;
         std::unique_ptr<IRelayBoard> driver;
         std::vector<Channel> channels;
         bool set(size_t index, bool on);
@@ -39,6 +39,7 @@ class Engine {
     std::map<std::string, Board> boards_;
     std::map<std::string, std::string> players_;
     boost::asio::steady_timer timer_;
+    std::stop_source stopping_;
     void connect(const Json& config);
     void refresh();
     void save(Json next);
@@ -47,7 +48,8 @@ public:
     Engine(boost::asio::thread_pool&, std::filesystem::path, bool mock, std::function<void(Json)>,
            Factory factory = open_board, std::shared_ptr<LogStore> logs = {});
     void start();
-    void shutdown();
+    bool interrupt() { return stopping_.request_stop(); }
+    void shutdown(Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(1750));
     void playback(std::string id, std::string sink, bool playing);
     void remove_sink(const std::string& name);
     AudioResponse request(std::string_view method, std::string_view path, const Json& body,

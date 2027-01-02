@@ -36,8 +36,14 @@ Advanced::Advanced(asio::io_context& io, const ConfigPaths& paths, ProcessSuperv
 
 Advanced::~Advanced() {
     if (events_) events_->close();
-    asio::post(relay_worker_, [this] { relays_.shutdown(); });
+    shutdown_triggers();
     relay_worker_.join();
+}
+
+void Advanced::shutdown_triggers() {
+    if (!relays_.interrupt()) return;
+    auto deadline = triggers::Clock::now() + std::chrono::milliseconds(1750);
+    asio::post(relay_worker_, [this, deadline] { relays_.shutdown(deadline); });
 }
 
 awaitable<void> Advanced::trigger_lifecycle(bool start) {

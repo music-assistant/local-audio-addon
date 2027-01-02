@@ -122,12 +122,13 @@ bool Engine::Board::set(size_t index, bool on) {
     ch.retry.reset();
     ch.due = Clock::time_point::max();
     ch.scheduled_off.reset();
-    if (!driver) return false;
+    if (!driver || cancel.stop_requested()) return false;
     try {
-        driver->set(index + 1, on);
+        driver->set(index + 1, on, {Clock::time_point::max(), cancel});
         ch.power = on;
         return true;
     } catch (const std::exception&) {
+        if (cancel.stop_requested()) return false;
         ch.retry = on;
         ch.due = Clock::now() + ch.backoff;
         if (!on) ch.scheduled_off = system_clock::to_time_t(system_clock::now() + ch.backoff);
@@ -156,9 +157,10 @@ void Engine::connect(const json& config) {
     auto& board = boards_[config.at("id").get<std::string>()];
     board.id = config.at("id");
     board.logs = logs_;
+    board.cancel = stopping_.get_token();
     board.driver.reset();
     board.channels.resize(config.at("channel_count").get<int>());
-    if (!config_.at("enabled").get<bool>()) return;
+    if (!config_.at("enabled").get<bool>() || stopping_.stop_requested()) return;
     try {
         board.driver = open_(config, mock_);
         uint16_t levels{};
@@ -195,6 +197,7 @@ void Engine::save(json next) {
 }
 
 void Engine::start() {
+    if (stopping_.stop_requested()) return;
     if (std::filesystem::exists(path_)) {
         auto saved = read_config(YAML::LoadFile(path_));
         auto list = json::array();
@@ -211,10 +214,35 @@ void Engine::start() {
     refresh();
 }
 
-void Engine::shutdown() {
+void Engine::shutdown(Clock::time_point deadline) {
     timer_.cancel();
-    for (auto& board : config_.at("boards"))
-        boards_.at(board.at("id").get<std::string>()).behavior(board.at("shutdown_behavior"));
+    // Physical outputs take priority. Split the remaining webhook budget so a
+    // single unreachable endpoint cannot consume every other channel's turn.
+    for (bool webhooks : {false, true}) {
+        auto end = webhooks ? std::min(deadline, Clock::now() + 600ms) : deadline;
+        size_t remaining = 0;
+        for (const auto& config : config_.at("boards"))
+            if ((config.at("type") == "virtual") == webhooks && config.at("shutdown_behavior") != "NoChange")
+                remaining += config.at("channels").size();
+        for (const auto& config : config_.at("boards")) {
+            if ((config.at("type") == "virtual") != webhooks || config.at("shutdown_behavior") == "NoChange")
+                continue;
+            auto& board = boards_.at(config.at("id").get<std::string>());
+            bool on = config_.at("enabled").get<bool>() && config.at("shutdown_behavior") == "AllOn";
+            for (size_t i = 0; i < board.channels.size(); ++i) {
+                auto now = Clock::now();
+                auto until = now + (end - now) / static_cast<int64_t>(remaining--);
+                if (!board.driver) continue;
+                try {
+                    if (now >= end) throw std::runtime_error("Shutdown deadline expired");
+                    board.driver->set(i + 1, on, {until, {}});
+                } catch (const std::exception&) {
+                    if (logs_) logs_->append({{}, "error", "triggers", board.id,
+                        "Shutdown command failed on channel " + std::to_string(i + 1)});
+                }
+            }
+        }
+    }
     boards_.clear();
     players_.clear();
     config_ = {{"enabled", false}, {"boards", json::array()}};
@@ -262,6 +290,7 @@ json Engine::snapshot(bool private_fields) const {
 
 void Engine::refresh() {
     timer_.cancel();
+    if (stopping_.stop_requested()) return;
     std::set<std::string> playing;
     for (auto& [id, sink] : players_) playing.insert(sink);
     auto next = Clock::time_point::max();
@@ -292,6 +321,7 @@ static AudioResponse relay_failure() {
 
 AudioResponse Engine::request(std::string_view method, std::string_view path, const json& body,
                               bool ingress) try {
+    if (stopping_.stop_requested()) return relay_failure();
     if (method == "GET") {
         if (path == "/api/triggers") return {200, snapshot(ingress), true};
         if (path == "/api/triggers/discover") return {200, discover(mock_)};
