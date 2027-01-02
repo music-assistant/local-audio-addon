@@ -34,6 +34,7 @@ json HttpServer::status() const {
     return {{"version", MANAGER_VERSION},
             {"mode", advanced_.mode()},
             {"startup", advanced_.startup()},
+            {"triggers", advanced_.trigger_state()},
             {"startup_error", advanced_.startup_error()},
             {"players_count", advanced_.player_count()},
             {"basic_player", basic_mode() ? supervisor_->basic_summary() : json(nullptr)},
@@ -262,10 +263,12 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
         } else if (path == "/api/settings" || path == "/api/mqtt" || path == "/api/mqtt/status" ||
                  path.starts_with("/api/mode/") || path == "/api/players" ||
                  path.starts_with("/api/players/") || path == "/api/line-ins" ||
-                 path.starts_with("/api/line-ins/")) {
+                 path.starts_with("/api/line-ins/") || path == "/api/triggers" ||
+                 path.starts_with("/api/triggers/")) {
             try {
                 auto result = co_await advanced_.request(std::string(request.method_string()),
-                    std::string(path), split == target.npos ? "" : decode(target.substr(split + 1)),
+                    path.starts_with("/api/triggers/") ? decode(path) : std::string(path),
+                    split == target.npos ? "" : decode(target.substr(split + 1)),
                     request.body());
                 response.result(result.status);
                 if (result.no_store) response.set(http::field::cache_control, "no-store");
@@ -279,6 +282,8 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
             try {
                 auto result = co_await asio::co_spawn(audio_worker_,
                     audio_request(request.method_string(), decode(path), request.body()), use_awaitable);
+                if (method == http::verb::delete_ && result.status == 200 && path.starts_with("/api/sinks/"))
+                    co_await advanced_.remove_sink(decode(path.substr(11)));
                 response.result(result.status);
                 response.body() = result.body.dump(-1, ' ', false, json::error_handler_t::replace);
             } catch (const std::invalid_argument&) {
@@ -318,7 +323,8 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
                     break;
                 }
             } else {
-                Diagnostics report{players(), (std::chrono::steady_clock::now() - started_) / 1s, {}, {}};
+                Diagnostics report{players(), (std::chrono::steady_clock::now() - started_) / 1s, {}, {},
+                                   advanced_.trigger_state()};
                 std::string body;
                 for (size_t phase = 1; phase <= Diagnostics::phases.size(); ++phase) {
                     body = co_await asio::co_spawn(audio_worker_,

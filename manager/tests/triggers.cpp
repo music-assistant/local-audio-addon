@@ -1,0 +1,88 @@
+#include "triggers/engine.h"
+#include <catch2/catch_test_macros.hpp>
+
+using namespace manager::triggers;
+using nlohmann::json;
+using namespace std::chrono_literals;
+
+TEST_CASE("Trigger union cancels a delayed start and counts down only after the last stop") {
+    Channel ch;
+    json config{{"custom_sink_names", {"a", "b"}}, {"on_delay_seconds", 0.3}, {"off_delay_seconds", 60}};
+    auto now = Clock::now();
+    ch.update(config, {"a"}, now);
+    REQUIRE(ch.due == now + 300ms);
+    ch.update(config, {}, now + 100ms);
+    REQUIRE(ch.due == Clock::time_point::max());
+    ch.update(config, {"a", "b"}, now);
+    ch.power = true;
+    ch.due = Clock::time_point::max();
+    ch.update(config, {"b"}, now + 1s);
+    REQUIRE_FALSE(ch.scheduled_off);
+    ch.update(config, {}, now + 2s);
+    REQUIRE(ch.due == now + 62s);
+    REQUIRE(ch.scheduled_off);
+    ch.update(config, {"a"}, now + 3s);
+    REQUIRE_FALSE(ch.scheduled_off);
+    REQUIRE(ch.due == Clock::time_point::max());
+}
+
+TEST_CASE("Webhooks accept HTTP schemes only") {
+    REQUIRE(valid_webhook(""));
+    REQUIRE(valid_webhook("http://localhost:8000/test"));
+    REQUIRE(valid_webhook("https://user:secret@example.org/token"));
+    REQUIRE_FALSE(valid_webhook("file:///tmp/test"));
+    REQUIRE_FALSE(valid_webhook("ftp://example.org"));
+}
+
+TEST_CASE("Relay lifecycle, overrides and sink removal survive a configuration reload") {
+    struct Recorder : IRelayBoard {
+        std::vector<bool>& writes;
+        explicit Recorder(std::vector<bool>& writes) : writes(writes) {}
+        void set(int, bool value) override { writes.push_back(value); }
+    };
+    char dir[] = "/tmp/manager-relays-XXXXXX";
+    auto path = std::filesystem::path(mkdtemp(dir)) / "triggers.yaml";
+    boost::asio::thread_pool pool(0);
+    std::vector<bool> writes;
+    json live;
+    Engine engine(pool, path, true, [&](json state) { live = std::move(state); },
+        [&](const json&, bool) { return std::make_unique<Recorder>(writes); });
+    engine.start();
+    auto enabled = engine.request("PUT", "/api/triggers/enabled", {{"enabled", true}}, true);
+    REQUIRE(enabled.status == 200);
+    json channel{{"custom_sink_names", {"a", "b"}}, {"webhook_on_url", "https://host/private"}};
+    json config{{"type", "virtual"}, {"channel_count", 1}, {"channels", json::array({channel})},
+                {"startup_behavior", "AllOff"}, {"shutdown_behavior", "AllOn"}};
+    auto result = engine.request("POST", "/api/triggers/boards", config, true);
+    REQUIRE(result.status == 200);
+    REQUIRE(writes == std::vector<bool>{false});
+    REQUIRE(live.dump().find("private") == std::string::npos);
+    auto root = "/api/triggers/boards/" + live["boards"][0]["id"].get<std::string>();
+    auto override_path = root + "/1/override";
+    auto current = [&] { return live["boards"][0]["channels"][0]; };
+    engine.playback("left", "a", true);
+    engine.playback("right", "b", true);
+    engine.playback("left", "a", false);
+    REQUIRE(current()["power"] == true);
+    REQUIRE(current()["scheduled_off_time"].is_null());
+    REQUIRE(engine.request("PUT", override_path, {{"enabled", true}}, true).status == 200);
+    engine.playback("right", "b", false);
+    REQUIRE(current()["scheduled_off_time"].is_null());
+    REQUIRE(engine.request("POST", root + "/1/test", {{"on", false}}, true).status == 409);
+    REQUIRE(engine.request("PUT", override_path, {{"enabled", false}}, true).status == 200);
+    REQUIRE(current()["scheduled_off_time"].is_number());
+    engine.remove_sink("a");
+    engine.request("POST", root + "/1/test", {{"on", false}}, true);
+    REQUIRE_FALSE(writes.back());
+    engine.shutdown();
+    REQUIRE(writes.back());
+    engine.start();
+    REQUIRE_FALSE(writes.back());
+    REQUIRE(current()["custom_sink_names"] == json::array({"b"}));
+    REQUIRE(engine.request("GET", "/api/triggers", {}, false).body.dump().find("private") == std::string::npos);
+    REQUIRE(engine.request("PUT", root, {{"shutdown_behavior", "NoChange"}}, true).status == 200);
+    auto before = writes.size();
+    engine.shutdown();
+    REQUIRE(writes.size() == before);
+    std::filesystem::remove_all(dir);
+}

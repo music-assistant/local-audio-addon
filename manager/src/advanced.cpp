@@ -17,7 +17,14 @@ Advanced::Advanced(asio::io_context& io, const ConfigPaths& paths, ProcessSuperv
                    asio::thread_pool& worker, std::optional<AudioApi>& audio,
                    std::shared_ptr<LogStore> logs)
     : io_(io), store_{paths}, supervisor_(supervisor), worker_(worker), audio_(audio),
-      logs_(std::move(logs)) {
+      logs_(std::move(logs)),
+      relays_(relay_worker_, paths.config().parent_path() / "triggers.yaml", paths.mock_hardware,
+          [this](json state) {
+              asio::post(io_, [this, state = std::move(state)] {
+                  trigger_state_ = state;
+                  if (progress_) progress_();
+              });
+          }) {
     try {
         active_ = AtomicYaml::advanced(paths.config());
     } catch (const std::exception& error) {
@@ -29,12 +36,43 @@ Advanced::Advanced(asio::io_context& io, const ConfigPaths& paths, ProcessSuperv
 
 Advanced::~Advanced() {
     if (events_) events_->close();
+    asio::post(relay_worker_, [this] { relays_.shutdown(); });
+    relay_worker_.join();
+}
+
+awaitable<void> Advanced::trigger_lifecycle(bool start) {
+    if (start) relays_.start();
+    else relays_.shutdown();
+    co_return;
+}
+
+awaitable<AudioResponse> Advanced::trigger_request(std::string method, std::string path,
+                                                   std::string body, bool ingress) {
+    co_return relays_.request(method, path, body.empty() ? json::object() : json::parse(body),
+                              ingress);
+}
+
+static awaitable<void> unassign(triggers::Engine& engine, std::string name) {
+    engine.remove_sink(name);
+    co_return;
+}
+
+awaitable<void> Advanced::remove_sink(std::string name) {
+    co_await asio::co_spawn(relay_worker_, unassign(relays_, name), use_awaitable);
 }
 
 static const Sink* find_sink(const Inventory& devices, const std::string& device) {
     for (auto& sink : devices.audio.sinks)
         if (sink.name == device || sink_id(devices.audio, sink).key == device) return &sink;
     return nullptr;
+}
+
+void Advanced::playback(const std::string& id, bool playing) {
+    auto it = items_.find(id);
+    if (it == items_.end() || it->second.source) return;
+    auto sink = find_sink(devices_, it->second.device);
+    auto name = sink ? sink->name : it->second.device;
+    asio::post(relay_worker_, [this, id, name, playing] { relays_.playback(id, name, playing); });
 }
 
 static std::optional<uint32_t> source_index(const Inventory& devices, const Instance& p) {
@@ -107,6 +145,7 @@ awaitable<void> Advanced::restore() {
     }
     events_ = std::make_shared<TriggerEvents>(io_, store_.paths.run / "trigger-events.sock",
         store_.paths.basic.uid, [this](std::string id, bool started) {
+            playback(id, started);
             if (items_.contains(id) && trigger_) trigger_(id, started);
         });
     events_->listen();
@@ -126,8 +165,12 @@ awaitable<void> Advanced::restore() {
             }
         }
     }
-    if (!boot_pending_)
-        for (auto name : {"triggers", "hidbuttons", "mqtt"}) phase(name);
+    if (!boot_pending_) {
+        phase("triggers");
+        co_await asio::co_spawn(relay_worker_, trigger_lifecycle(true), use_awaitable);
+        triggers_ready_ = true;
+        for (auto name : {"hidbuttons", "mqtt"}) phase(name);
+    }
 }
 
 void Advanced::release() {
@@ -159,7 +202,10 @@ awaitable<void> Advanced::reconcile() {
             co_return;
         }
         boot_pending_ = false;
-        for (auto name : {"players", "lineins", "triggers", "hidbuttons", "mqtt"}) phase(name);
+        for (auto name : {"players", "lineins", "triggers"}) phase(name);
+        co_await asio::co_spawn(relay_worker_, trigger_lifecycle(true), use_awaitable);
+        triggers_ready_ = true;
+        for (auto name : {"hidbuttons", "mqtt"}) phase(name);
     }
     using Clock = std::chrono::steady_clock;
     auto next = Clock::time_point::max();
@@ -173,6 +219,7 @@ awaitable<void> Advanced::reconcile() {
             p.ready_at.reset();
             p.waiting = true;
             co_await supervisor_.stop(id);
+            playback(id, false);
             if (absent) continue;
         }
         if (p.waiting) {
@@ -207,6 +254,7 @@ void Advanced::status(const std::string& id, const PlayerStatusKv& status) {
     auto it = items_.find(id);
     if (it == items_.end() || it->second.source) return;
     auto& p = it->second;
+    playback(id, supervisor_.playing(id));
     if (!p.paired && status.paired_servers.value_or(0) > 0) {
         p.paired = true;
         p.pairing_port = 0;
@@ -340,6 +388,8 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
             }
             if (events_) events_->close();
             debounce_.cancel();
+            triggers_ready_ = false;
+            co_await asio::co_spawn(relay_worker_, trigger_lifecycle(false), use_awaitable);
             co_await asio::co_spawn(worker_, change_mode(false, archive), use_awaitable);
             active_ = false;
             store_ = InstanceStore(store_.paths);
@@ -373,6 +423,7 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
     }
     if (method == "DELETE" && action.empty()) {
         co_await supervisor_.stop(id);
+        playback(id, false);
         auto next = items_;
         next.erase(id);
         store_.save(next, source);
@@ -455,6 +506,7 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
         items_.swap(next);
         if (action != "auto-resume") {
             co_await supervisor_.stop(id);
+            playback(id, false);
             launch(items_.at(id));
         }
     } catch (const std::exception&) {
@@ -469,6 +521,12 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
 
 awaitable<AudioResponse> Advanced::request(std::string method, std::string path,
                                            std::string query, std::string body) try {
+    if (path == "/api/triggers" || path.starts_with("/api/triggers/")) {
+        if (method != "GET" && !store_.paths.ingress_only) co_return AudioResponse{403};
+        if (method != "GET" && (!triggers_ready_ || busy_)) co_return AudioResponse{409};
+        co_return co_await asio::co_spawn(relay_worker_,
+            trigger_request(method, path, body, store_.paths.ingress_only), use_awaitable);
+    }
     if (method != "GET") {
         if (!store_.paths.ingress_only) co_return AudioResponse{403};
         if (!startup_error_.empty()) co_return AudioResponse{503, {{"error", startup_error_}}};

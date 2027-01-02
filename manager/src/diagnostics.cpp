@@ -139,7 +139,14 @@ boost::asio::awaitable<std::string> Diagnostics::collect(size_t phase, const Con
             }
             break;
         }
-        case 9: bundle["triggers"] = {{"status", "not implemented"}}; break;
+        case 9: {
+            auto& summary = bundle["triggers"];
+            summary = {{"enabled", triggers.at("enabled")}, {"boards", json::array()}};
+            for (const auto& board : triggers.at("boards"))
+                summary["boards"].push_back({{"type", board.at("type")}, {"connected", board.at("connected")},
+                                             {"channel_count", board.at("channel_count")}});
+            break;
+        }
         case 10: bundle["configs"] = configs(paths.config().parent_path()); break;
         }
     } catch (const std::exception&) {
