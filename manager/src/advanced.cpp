@@ -1,0 +1,426 @@
+#include "advanced.h"
+#include "atomic_yaml.h"
+#include <boost/asio/co_spawn.hpp>
+#include <boost/asio/detached.hpp>
+#include <boost/asio/use_awaitable.hpp>
+#include <algorithm>
+
+namespace manager {
+namespace asio = boost::asio;
+namespace fs = std::filesystem;
+using nlohmann::json;
+using asio::awaitable;
+using asio::use_awaitable;
+
+Advanced::Advanced(asio::io_context& io, const ConfigPaths& paths, ProcessSupervisor& supervisor,
+                   asio::thread_pool& worker, std::optional<AudioApi>& audio,
+                   std::shared_ptr<LogStore> logs)
+    : io_(io), store_{paths}, supervisor_(supervisor), worker_(worker), audio_(audio),
+      logs_(std::move(logs)), active_(AtomicYaml::advanced(paths.config())) {}
+
+Advanced::~Advanced() {
+    if (events_) events_->close();
+}
+
+static const Sink* find_sink(const Inventory& devices, const std::string& device) {
+    for (auto& sink : devices.audio.sinks)
+        if (sink.name == device || sink_id(devices.audio, sink).key == device) return &sink;
+    return nullptr;
+}
+
+static bool missing(const Inventory& devices, const Instance& p) {
+    if (!p.source) return !p.device.empty() && !find_sink(devices, p.device);
+    return std::ranges::find(devices.audio.sources, p.device, &Source::name)
+        == devices.audio.sources.end();
+}
+
+static Formats catalog(const Inventory& devices, const Sink& sink) {
+    return format_catalog(devices.formats.at(sink.name), sink.driver == "module-remap-sink.c");
+}
+
+awaitable<Inventory> Advanced::inventory(bool boot) {
+    if (boot) {
+        audio_->apply_saved_settings([this](std::string phase) {
+            asio::post(io_, [this, phase] { this->phase(phase); });
+        }, store_.reset_sinks);
+    }
+    co_return audio_->inventory();
+}
+
+void Advanced::failure() {
+    logs_->append({{}, "error", "advanced", "manager", "Could not apply instance settings"});
+}
+
+void Advanced::phase(std::string name) {
+    phases_.push_back(std::move(name));
+    progress_();
+}
+
+void Advanced::start(std::function<void()> progress) {
+    progress_ = std::move(progress);
+    if (!active_) return;
+    busy_ = true;
+    phases_.clear();
+    asio::co_spawn(io_, restore(), [this](std::exception_ptr error) {
+        if (error) {
+            failure();
+            phase("failed");
+        }
+        release();
+    });
+}
+
+awaitable<void> Advanced::restore() {
+    items_ = store_.load();
+    events_ = std::make_shared<TriggerEvents>(io_, store_.paths.run / "trigger-events.sock",
+        store_.paths.basic.uid, [this](std::string id, bool started) {
+            if (items_.contains(id) && trigger_) trigger_(id, started);
+        });
+    events_->listen();
+    devices_ = co_await asio::co_spawn(worker_, inventory(true), use_awaitable);
+    if (!devices_.audio.available) phase("unavailable");
+    for (bool source : {false, true}) {
+        phase(source ? "lineins" : "players");
+        store_.save(items_, source);
+        for (auto& [id, p] : items_) {
+            if (p.source != source) continue;
+            try {
+                store_.prepare(p);
+                launch(p);
+            } catch (const std::exception&) {
+                failure();
+            }
+        }
+    }
+    for (auto name : {"triggers", "hidbuttons", "mqtt"}) phase(name);
+}
+
+void Advanced::release() {
+    busy_ = false;
+    if (std::exchange(dirty_, false)) changed();
+}
+
+void Advanced::changed() {
+    if (!active_) return;
+    if (busy_) {
+        dirty_ = true;
+        return;
+    }
+    busy_ = true;
+    asio::co_spawn(io_, reconcile(), [this](std::exception_ptr error) {
+        if (error) failure();
+        release();
+    });
+}
+
+awaitable<void> Advanced::reconcile() {
+    devices_ = co_await asio::co_spawn(worker_, inventory(false), use_awaitable);
+    using Clock = std::chrono::steady_clock;
+    auto next = Clock::time_point::max();
+    for (auto& [id, p] : items_) {
+        if (!p.enabled) continue;
+        if (missing(devices_, p)) {
+            p.ready_at.reset();
+            p.waiting = true;
+            co_await supervisor_.stop(id);
+        } else if (p.waiting) {
+            if (!p.ready_at) p.ready_at = Clock::now() + std::chrono::milliseconds(1500);
+            if (*p.ready_at > Clock::now()) {
+                next = std::min(next, *p.ready_at);
+                continue;
+            }
+            p.resume_pending = p.auto_resume;
+            try { launch(p); }
+            catch (const std::exception&) { failure(); }
+        }
+    }
+    debounce_.cancel();
+    if (next != Clock::time_point::max()) {
+        debounce_.expires_at(next);
+        debounce_.async_wait([this](auto ec) { if (!ec) changed(); });
+    }
+}
+
+void Advanced::launch(Instance& p) {
+    p.ready_at.reset();
+    p.waiting = p.enabled && missing(devices_, p);
+    if (!p.enabled || p.waiting) return;
+    auto sink = p.source ? nullptr : find_sink(devices_, p.device);
+    auto spec = store_.render(p, sink ? sink->name : "");
+    spec.on_status = [this, id = p.id](const PlayerStatusKv& status) { this->status(id, status); };
+    supervisor_.start(std::move(spec));
+}
+
+void Advanced::status(const std::string& id, const PlayerStatusKv& status) {
+    auto it = items_.find(id);
+    if (it == items_.end() || it->second.source) return;
+    auto& p = it->second;
+    if (!p.paired && status.paired_servers.value_or(0) > 0) {
+        p.paired = true;
+        p.pairing_port = 0;
+        try { store_.save(items_, false); }
+        catch (const std::exception&) { failure(); }
+    }
+    if (p.resume_pending && status.connected) {
+        p.resume_pending = false;
+        asio::co_spawn(io_, ControlSocket::send_command(store_.socket(p), "play"), asio::detached);
+    }
+}
+
+size_t Advanced::player_count() const {
+    if (!active_) return supervisor_.size();
+    return std::ranges::count_if(items_, [](const auto& pair) { return !pair.second.source; });
+}
+
+json Advanced::players(bool sources) const {
+    auto live = supervisor_.players();
+    if (!active_) return sources ? json::array() : live;
+    auto result = json::array();
+    for (auto& [id, p] : items_) {
+        if (p.source != sources) continue;
+        json item = {{"running", false}};
+        for (auto& status : live)
+            if (status["id"] == id) item = status;
+        item["id"] = id;
+        item["name"] = p.name;
+        item["port"] = p.port;
+        item["enabled"] = p.enabled;
+        item["identity_guid"] = p.identity_guid;
+        item[sources ? "source" : "device"] = p.device;
+        if (!sources) {
+            item["format"] = p.format;
+            if (!p.device.empty() && !p.format.empty()) item["effective_format"] = pulse_format(p.format);
+            item["auto_resume"] = p.auto_resume;
+            if (p.pairing_port) item["pairing_port"] = p.pairing_port;
+        }
+        if (p.waiting) item["state"] = "WaitingForDevice";
+        else if (!p.enabled) item["state"] = "Stopped";
+        else if (!item["running"].get<bool>()) item["state"] = "Backoff";
+        result.push_back(std::move(item));
+    }
+    return result;
+}
+
+static int number(const json& value, int high) {
+    if (!value.is_number_integer() || value.get<double>() < 0 || value.get<double>() > high)
+        throw std::invalid_argument("Invalid number");
+    return value.get<int>();
+}
+
+static std::string text(const json& value) {
+    auto s = value.get<std::string>();
+    if (s.empty() || s.size() > 255 || s.find_first_of("\r\n\0", 0, 3) != s.npos)
+        throw std::invalid_argument("Invalid text");
+    return s;
+}
+
+static std::string ordered_formats(const json& value, const Formats& available) {
+    auto list = value.is_array() ? value : json::array({value});
+    std::string result;
+    for (auto& entry : list) {
+        auto format = text(entry);
+        if (std::ranges::find(available, format) == available.end())
+            throw std::invalid_argument("Unsupported format");
+        if (!result.empty()) result += ",";
+        result += format;
+    }
+    return result;
+}
+
+awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, const json& body) {
+    if (path.starts_with("/api/mode/")) {
+        if (method != "POST") co_return AudioResponse{405};
+        if (path == "/api/mode/promote") {
+            if (!body.empty()) co_return AudioResponse{400};
+            if (active_) co_return AudioResponse{409};
+            store_.promote();
+            co_await supervisor_.stop("basic");
+            active_ = true;
+            phases_.clear();
+            co_await restore();
+        } else if (path == "/api/mode/reset") {
+            if (!active_) co_return AudioResponse{409};
+            if (body.size() > body.count("archive")) co_return AudioResponse{400};
+            bool archive = body.value("archive", true);
+            for (auto& [id, p] : items_) {
+                co_await supervisor_.stop(id);
+                fs::remove(store_.conf(p));
+            }
+            if (events_) events_->close();
+            debounce_.cancel();
+            store_.reset(archive);
+            active_ = false;
+            items_.clear();
+            phases_ = {"configuration", "listening"};
+            if (!store_.paths.basic_conf.empty()) supervisor_.start(store_.paths.basic);
+        } else co_return AudioResponse{404};
+        co_return AudioResponse{200, {{"mode", active_ ? "advanced" : "basic"}}};
+    }
+    if (!active_) co_return AudioResponse{409};
+    bool source = path.starts_with("/api/line-ins");
+    std::string root = source ? "/api/line-ins" : "/api/players";
+    bool create = path == root;
+    if (create && method != "POST") co_return AudioResponse{405};
+    auto tail = create ? "" : path.substr(root.size() + 1);
+    auto slash = tail.find('/');
+    auto id = create ? body.value("id", new_guid()) : tail.substr(0, slash);
+    auto action = slash == tail.npos ? "" : tail.substr(slash + 1);
+    if (!valid_id(id) || id == "formats" || id == "devices" || (create && id == "basic"))
+        co_return AudioResponse{400};
+    if (create && items_.contains(id)) co_return AudioResponse{409};
+    if (!create && (!items_.contains(id) || items_.at(id).source != source))
+        co_return AudioResponse{404};
+    Instance p = create ? Instance{} : items_.at(id);
+    if (create) {
+        p.source = source;
+        p.id = id;
+        p.identity_guid = new_guid();
+        p.name = text(body.at("name"));
+        if (source) p.device = text(body.at("source"));
+    }
+    if (method == "DELETE" && action.empty()) {
+        co_await supervisor_.stop(id);
+        auto next = items_;
+        next.erase(id);
+        store_.save(next, source);
+        items_.swap(next);
+        fs::remove(store_.conf(p));
+        if (!p.legacy && !fs::is_symlink(store_.state(p).parent_path()))
+            fs::remove_all(store_.state(p));
+        co_return AudioResponse{200};
+    }
+    std::string command;
+    if (source && !create) {
+        if (method != "POST" || action != "pair") co_return AudioResponse{405};
+        command = "pair confirm";
+    } else if (!create && method == "POST") {
+        if (action == "pause") command = "pause";
+        else if (action == "resume") command = "play";
+        else if (action == "start" || action == "stop" || action == "restart") {
+            p.enabled = action != "stop";
+            if (action == "start" && supervisor_.managed(id)) co_return AudioResponse{409};
+        } else co_return AudioResponse{404};
+    } else if (method == "PUT" || create) {
+        if (action == "volume")
+            command = "player-vol " + std::to_string(number(body.at("volume"), 100));
+        else if (action == "offset")
+            command = "delay " + std::to_string(number(body.at("offset"), 5000));
+        else if (action == "mute")
+            command = body.at("muted").get<bool>() ? "player-mute on" : "player-mute off";
+        else {
+            for (auto& [key, value] : body.items()) {
+                if (create && (key == "id" || (source && key == "source"))) continue;
+                if (!action.empty() && key != (action == "auto-resume" ? "auto_resume" : action))
+                    co_return AudioResponse{400};
+                if (key == "name" && action.empty()) p.name = text(value);
+                else if (key == "device" && !source) {
+                    p.device = text(value);
+                    p.format.clear();
+                } else if (key == "auto_resume" && !source) p.auto_resume = value.get<bool>();
+                else if (key != "format" || source) co_return AudioResponse{400};
+            }
+            if (body.empty()) co_return AudioResponse{400};
+        }
+    } else co_return AudioResponse{405};
+    if (!command.empty()) {
+        if (!supervisor_.managed(id)) co_return AudioResponse{409};
+        co_await ControlSocket::send_command(store_.socket(p), command);
+        co_return AudioResponse{200};
+    }
+    if ((p.enabled && action != "auto-resume") || body.contains("format")) {
+        devices_ = co_await asio::co_spawn(worker_, inventory(false), use_awaitable);
+        if (!devices_.audio.available) co_return AudioResponse{503};
+        if (source && missing(devices_, p)) co_return AudioResponse{404};
+        if (body.contains("format")) {
+            auto sink = find_sink(devices_, p.device);
+            if (!sink) co_return AudioResponse{409};
+            p.format = ordered_formats(body.at("format"), catalog(devices_, *sink));
+        }
+    }
+    if (!create) {
+        p.paired = items_.at(id).paired;
+        p.pairing_port = items_.at(id).pairing_port;
+    }
+    auto next = items_;
+    next[id] = p;
+    try { store_.allocate(next); }
+    catch (const std::invalid_argument&) { co_return AudioResponse{409}; }
+    store_.prepare(p);
+    store_.save(next, source);
+    items_.swap(next);
+    if (action != "auto-resume") {
+        co_await supervisor_.stop(id);
+        launch(items_.at(id));
+    }
+    auto result = players(source);
+    for (auto& entry : result)
+        if (entry["id"] == id) co_return AudioResponse{create ? 201u : 200u, entry};
+    co_return AudioResponse{404};
+}
+
+awaitable<AudioResponse> Advanced::request(std::string method, std::string path,
+                                           std::string query, std::string body) try {
+    if (method != "GET") {
+        if (!store_.paths.ingress_only) co_return AudioResponse{403};
+        if (busy_) co_return AudioResponse{409};
+        auto parsed = body.empty() ? json::object() : json::parse(body);
+        if (!parsed.is_object()) co_return AudioResponse{400};
+        busy_ = true;
+        struct Guard {
+            Advanced& manager;
+            ~Guard() { manager.release(); }
+        } guard{*this};
+        co_return co_await mutate(method, path, parsed);
+    }
+    if (path == "/api/players") co_return AudioResponse{200, players()};
+    if (path == "/api/players/formats" || path == "/api/line-ins/devices") {
+        auto current = co_await asio::co_spawn(worker_, inventory(false), use_awaitable);
+        if (!current.audio.available) co_return AudioResponse{503};
+        if (path == "/api/players/formats") {
+            if (!query.starts_with("device=")) co_return AudioResponse{400};
+            auto sink = find_sink(current, query.substr(7));
+            if (!sink) co_return AudioResponse{404};
+            co_return AudioResponse{200, catalog(current, *sink)};
+        }
+        auto inputs = json::array();
+        for (auto& s : current.audio.sources) {
+            if (s.monitor && query != "include_monitors=true" && query != "include_monitors=1") continue;
+            inputs.push_back({{"name", s.name}, {"description", s.description}, {"monitor", s.monitor}});
+        }
+        co_return AudioResponse{200, inputs};
+    }
+    if (path == "/api/line-ins") {
+        AudioResponse result{200, players(true)};
+        if (!store_.paths.ingress_only) co_return result;
+        for (auto& entry : result.body) {
+            auto id = entry.at("id").get<std::string>();
+            if (!items_.contains(id) || !entry["running"].get<bool>()) continue;
+            try {
+                auto status = co_await ControlSocket::query_status_kv(store_.socket(items_.at(id)));
+                if (!status.pending_pin.empty() && items_.contains(id) &&
+                    entry["identity_guid"] == items_.at(id).identity_guid) {
+                    entry["pin"] = status.pending_pin;
+                    result.no_store = true;
+                }
+            } catch (const ControlError&) {}
+        }
+        co_return result;
+    }
+    if (path.starts_with("/api/players/") && path.ends_with("/stats")) {
+        auto entries = players();
+        for (auto& entry : entries)
+            if (path == "/api/players/" + entry.at("id").get<std::string>() + "/stats")
+                co_return AudioResponse{200, entry};
+    }
+    co_return AudioResponse{404};
+} catch (const json::exception&) {
+    co_return AudioResponse{400};
+} catch (const std::invalid_argument&) {
+    co_return AudioResponse{400};
+} catch (const ControlError& error) {
+    co_return AudioResponse{error.kind == ControlError::rejected ? 409u : 503u};
+} catch (const std::exception&) {
+    failure();
+    co_return AudioResponse{503};
+}
+}

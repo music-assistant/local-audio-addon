@@ -13,6 +13,67 @@ struct TempDir {
     ~TempDir() { fs::remove_all(path); }
 };
 
+TEST_CASE_METHOD(TempDir, "Instance ports survive reload, avoid collisions and release paired endpoints") {
+    InstanceStore store{{.data = path, .run = path / "run"}};
+    AtomicYaml::write(store.paths.config(), YAML::Load(
+        "advanced_mode: true\nbase_player_port: 8950\nbase_source_port: 8950"));
+    auto items = store.load();
+    for (std::string id : {"desk", "usb", "room"}) {
+        auto& item = items[id];
+        item.id = item.name = id;
+        item.identity_guid = new_guid();
+        item.source = id == "usb";
+        store.allocate(items);
+    }
+    REQUIRE(items.at("desk").port == 8950);
+    REQUIRE(items.at("usb").port == 8951);
+    REQUIRE(items.at("room").port == 8952);
+    REQUIRE(items.at("room").pairing_port != items.at("desk").pairing_port);
+    REQUIRE(items.at("usb").pairing_port == 0);
+    store.save(items, false);
+    store.save(items, true);
+    auto restored = store.load();
+    REQUIRE(restored.at("room").port == 8952);
+    REQUIRE(restored.at("room").pairing_port == items.at("room").pairing_port);
+    auto& desk = restored.at("desk");
+    auto spec = store.render(desk, "test");
+    auto endpoint = "172.30.32.1:" + std::to_string(desk.pairing_port);
+    REQUIRE(std::ranges::find(spec.args, endpoint) != spec.args.end());
+    auto released = desk.pairing_port;
+    desk.paired = true;
+    store.base_player_port = released;
+    store.allocate(restored);
+    REQUIRE(desk.pairing_port == 0);
+    restored["extra"].id = "extra";
+    store.allocate(restored);
+    REQUIRE(restored.at("extra").port == released);
+    spec = store.render(desk, "test");
+    REQUIRE(std::ranges::find(spec.args, "--pairing-token-endpoint") == spec.args.end());
+    auto& usb = restored.at("usb");
+    usb.device = "turntable";
+    spec = store.render(usb, "");
+    REQUIRE(spec.state_dir == store.paths.state() / "sources" / usb.identity_guid);
+    REQUIRE(std::vector<std::string>(spec.args.end() - 4, spec.args.end()) ==
+            std::vector<std::string>{"-o", "null", "--input", "pulse:turntable"});
+}
+
+TEST_CASE_METHOD(TempDir, "The trigger datagram fast path only dispatches validated start and stop") {
+    boost::asio::io_context io;
+    auto socket = path / "trigger-events.sock";
+    std::vector<std::string> events;
+    auto listener = std::make_shared<TriggerEvents>(io, socket, std::nullopt,
+        [&](std::string id, bool playing) { events.push_back(id + (playing ? "+" : "-")); });
+    listener->listen();
+    TriggerEvents::send(socket, "desk", "start");
+    TriggerEvents::send(socket, "bad;id", "start");
+    TriggerEvents::send(socket, "desk", "other");
+    TriggerEvents::send(socket, "desk", "stop");
+    io.run_for(std::chrono::milliseconds(100));
+    REQUIRE(events == std::vector<std::string>{"desk+", "desk-"});
+    listener->close();
+    REQUIRE_FALSE(fs::exists(socket));
+}
+
 TEST_CASE("A busy optional HTTP port and an old advanced marker do not prevent playback") {
     using boost::asio::ip::tcp;
     boost::asio::io_context io;

@@ -1,5 +1,6 @@
 #pragma once
 #include "audio_api.h"
+#include "advanced.h"
 #include "config_paths.h"
 #include "log_store.h"
 #include <boost/asio/ip/tcp.hpp>
@@ -20,6 +21,8 @@ public:
     ~HttpServer();
     uint16_t port() const { return acceptor_.local_endpoint().port(); }
     nlohmann::json status() const;
+    nlohmann::json players() const { return advanced_.players(); }
+    void on_trigger(TriggerEvents::Callback callback) { advanced_.on_trigger(std::move(callback)); }
 
 private:
     boost::asio::awaitable<void> serve(boost::asio::ip::tcp::socket socket);
@@ -34,6 +37,7 @@ private:
     std::shared_ptr<Viewers> viewers_ = std::make_shared<Viewers>();
     boost::asio::thread_pool audio_worker_{1};
     std::optional<AudioApi> audio_;
+    Advanced advanced_;
     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };
 }

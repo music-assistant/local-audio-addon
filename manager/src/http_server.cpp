@@ -1,5 +1,4 @@
 #include "http_server.h"
-#include "atomic_yaml.h"
 #include "embedded_assets.h"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/beast/core.hpp>
@@ -32,9 +31,10 @@ json HttpServer::status() const {
     std::ifstream("/proc/self/statm") >> total >> resident;
     auto uptime = std::chrono::steady_clock::now() - started_;
     return {{"version", MANAGER_VERSION},
-            {"mode", AtomicYaml::advanced(config_.config()) ? "advanced" : "basic"},
-            {"players_count", supervisor_ ? supervisor_->size() : 0},
-            {"basic_player", supervisor_ ? supervisor_->basic_summary() : json(nullptr)},
+            {"mode", advanced_.active() ? "advanced" : "basic"},
+            {"startup", advanced_.startup()},
+            {"players_count", advanced_.player_count()},
+            {"basic_player", advanced_.active() ? json(nullptr) : supervisor_->basic_summary()},
             {"uptime_seconds", uptime / 1s}, {"rss_bytes", resident * sysconf(_SC_PAGESIZE)},
             {"read_only", !config_.ingress_only}, {"mock_hardware", config_.mock_hardware}};
 }
@@ -108,7 +108,7 @@ class Stream : public std::enable_shared_from_this<Stream> {
 
     void snapshot() {
         auto status = server_.status();
-        if (auto supervisor = viewer_.lock()) status["players"] = supervisor->players();
+        status["players"] = server_.players();
         send(status);
         timer_.expires_after(1s);
         timer_.async_wait([weak = weak_from_this()](beast::error_code ec) {
@@ -117,6 +117,7 @@ class Stream : public std::enable_shared_from_this<Stream> {
     }
 
 public:
+    void progress() { snapshot(); }
     void devices_changed() { send({{"type", "devices_changed"}}); }
 
     Stream(beast::tcp_stream socket, HttpServer& server, std::shared_ptr<LogStore> logs)
@@ -166,10 +167,14 @@ public:
 
 HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr<LogStore> logs,
                        std::shared_ptr<ProcessSupervisor> supervisor)
-    : config_(std::move(config)), logs_(std::move(logs)), supervisor_(std::move(supervisor)),
-      acceptor_(io, {asio::ip::make_address(config_.host), config_.port}) {
-    auto notify = [&io, viewers = viewers_] {
-        asio::post(io, [viewers] {
+    : config_(std::move(config)), logs_(std::move(logs)),
+      supervisor_(supervisor ? std::move(supervisor) :
+                  std::make_shared<ProcessSupervisor>(io, logs_, [](int) {})),
+      acceptor_(io, {asio::ip::make_address(config_.host), config_.port}),
+      advanced_(io, config_, *supervisor_, audio_worker_, audio_, logs_) {
+    auto notify = [this, &io, viewers = viewers_] {
+        asio::post(io, [this, viewers] {
+            advanced_.changed();
             for (auto& viewer : *viewers)
                 if (auto stream = viewer.lock()) stream->devices_changed();
         });
@@ -184,7 +189,10 @@ HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr
                                              : pulse_backend(audio_worker_, logs_, hardware_changed);
         audio_.emplace(config_.config(), std::move(backend), config_.mock_hardware, notify, logs_,
                        config_.default_pa);
-        audio_->apply_saved_settings();
+    });
+    advanced_.start([viewers = viewers_] {
+        for (auto& viewer : *viewers)
+            if (auto stream = viewer.lock()) stream->progress();
     });
     accept();
 }
@@ -250,7 +258,20 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
         bool mutation = method == http::verb::put || method == http::verb::post ||
                         method == http::verb::delete_ || method == http::verb::patch;
         if (forbidden || (mutation && !config_.ingress_only)) response.result(http::status::forbidden);
-        else if (path == "/api/devices" || path.starts_with("/api/devices/") ||
+        else if (path.starts_with("/api/mode/") || path == "/api/players" ||
+                 path.starts_with("/api/players/") || path == "/api/line-ins" ||
+                 path.starts_with("/api/line-ins/")) {
+            try {
+                auto result = co_await advanced_.request(std::string(request.method_string()),
+                    std::string(path), split == target.npos ? "" : decode(target.substr(split + 1)),
+                    request.body());
+                response.result(result.status);
+                if (result.no_store) response.set(http::field::cache_control, "no-store");
+                response.body() = result.body.dump(-1, ' ', false, json::error_handler_t::replace);
+            } catch (const std::invalid_argument&) {
+                response.result(http::status::bad_request);
+            }
+        } else if (path == "/api/devices" || path.starts_with("/api/devices/") ||
                  path == "/api/sinks" || path.starts_with("/api/sinks/") ||
                  path == "/api/cards" || path.starts_with("/api/cards/")) {
             try {
@@ -270,10 +291,7 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
         } else if (path == "/api/health" || path == "/api/health/live" || path == "/api/health/ready")
             response.body() = R"({"status":"ok"})";
         else if (path == "/api/status") response.body() = status().dump();
-        else if (path == "/api/players")
-            response.body() = (supervisor_ ? supervisor_->players() : json::array())
-                                  .dump(-1, ' ', false, json::error_handler_t::replace);
-        else if (path == "/api/startup") response.body() = R"(["configuration","listening"])";
+        else if (path == "/api/startup") response.body() = advanced_.startup().dump();
         else if (path == "/api/logs") {
             try {
                 auto query = split == target.npos ? std::string_view{} : target.substr(split + 1);
