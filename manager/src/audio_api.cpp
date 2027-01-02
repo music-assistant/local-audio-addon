@@ -80,20 +80,48 @@ static CardSettings card_settings(const DeviceStore& store, const AudioSnapshot&
     return store.card(identify(card->properties, card->name));
 }
 
-void AudioApi::apply_saved_settings() try {
+Inventory AudioApi::inventory() {
+    Inventory result;
+    result.audio = backend_->snapshot();
+    if (!result.audio.available) return result;
+    auto defs = CustomSinks(config_.parent_path(), *backend_).read(result.audio);
+    for (auto& sink : result.audio.sinks)
+        result.formats.emplace(sink.name, capabilities(sink, result.audio, defs, mock_));
+    return result;
+}
+
+void AudioApi::apply_saved_settings(Phase phase, bool reset) try {
     if (!AtomicYaml::advanced(config_)) {
         boot_mute_pending_ = false;
         return;
+    }
+    if (phase) {
+        boot_mute_pending_ = true;
+        phase("profiles");
     }
     auto audio = backend_->snapshot();
     if (!audio.available) return;
     const bool startup = boot_mute_pending_;
     boot_mute_pending_ = false;
+    if (startup) {
+        for (auto& card : audio.cards) {
+            auto profile = store_.card(identify(card.properties, card.name)).profile_name;
+            if (!profile.empty() && profile != card.active_profile &&
+                !backend_->set_card_profile(card.name, profile))
+                logs_->append({{}, "warn", "audio", "manager", "Could not restore profile"});
+        }
+        audio = backend_->snapshot();
+    }
+    if (phase) phase("sinks");
     try {
         CustomSinks(config_.parent_path(), *backend_).restore(audio, *logs_);
     } catch (const std::exception& error) {
         logs_->append({{}, "error", "audio", "manager", error.what()});
     }
+    if (phase) phase("sinkreset");
+    if (reset && !apply_sink_reset(*backend_))
+        logs_->append({{}, "warn", "audio", "manager", "Sink reset incomplete"});
+    if (phase) phase("devices");
     for (const auto& sink : audio.sinks) {
         auto card = card_settings(store_, audio, sink);
         auto output = store_.device(sink_id(audio, sink));
@@ -406,6 +434,8 @@ AudioResponse AudioApi::request(std::string_view method, std::string_view path,
         action != "max-volume") return {404};
     if (!cards && split != path.npos && !tone) return {404};
     if (method != (tone ? "POST" : "PUT")) return {405};
+    if (cards && (action == "profile" || action == "mute") && !AtomicYaml::advanced(config_))
+        return {409};
     auto data = tone && body.empty() ? json::object() : json::parse(body);
     if (!data.is_object()) return {400};
     return update(cards, path.substr(0, split), action, data);

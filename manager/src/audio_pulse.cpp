@@ -387,8 +387,15 @@ private:
                 return ready() || !PA_CONTEXT_IS_GOOD(pa_context_get_state(context_));
             }) || !ready()) return false;
         pa_context_set_subscribe_callback(context_,
-            [](pa_context*, pa_subscription_event_type_t, uint32_t, void* data) {
-                static_cast<PulseAudioBackend*>(data)->debounce();
+            [](pa_context*, pa_subscription_event_type_t event, uint32_t, void* data) {
+                auto& self = *static_cast<PulseAudioBackend*>(data);
+                // Let the instance manager see removals even on a quick unplug/replug.
+                // It debounces the restart, not the transition to WaitingForDevice.
+                if ((event & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) == PA_SUBSCRIPTION_EVENT_SINK &&
+                    (event & PA_SUBSCRIPTION_EVENT_TYPE_MASK) != PA_SUBSCRIPTION_EVENT_CHANGE &&
+                    self.changed_)
+                    boost::asio::post(self.worker_, self.changed_);
+                else self.debounce();
             }, this);
         constexpr auto mask = static_cast<pa_subscription_mask_t>(
             PA_SUBSCRIPTION_MASK_CARD | PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE);

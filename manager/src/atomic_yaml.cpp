@@ -6,7 +6,14 @@
 namespace manager {
 bool AtomicYaml::advanced(const std::filesystem::path& path) {
     std::error_code ec;
-    return std::filesystem::is_regular_file(path, ec);
+    if (!std::filesystem::is_regular_file(path, ec)) return false;
+    try {
+        // Older installations used the file itself as the mode marker.
+        auto config = YAML::LoadFile(path);
+        return !config["advanced_mode"] || config["advanced_mode"].as<bool>();
+    } catch (const YAML::Exception&) {
+        return false;
+    }
 }
 
 void AtomicYaml::write(const std::filesystem::path& path, const YAML::Node& node,
