@@ -42,7 +42,18 @@ script="${SENDSPIN_RUN_DIR}/bundled.pa"
     else
         for card in /dev/snd/controlC[0-9]*; do
             [ -c "${card}" ] || continue
-            printf 'load-module module-alsa-card device_id=%s\n' "${card##*controlC}"
+            index=${card##*controlC}
+            sysfs="/sys/class/sound/card${index}"
+            # Only device_id follows enumeration. Name the card and its sinks
+            # by physical port, or by ALSA ID for cards without a bus device.
+            if device=$(readlink -e "${sysfs}/device"); then
+                name=${device#/sys/devices/}
+            elif ! IFS= read -r name < "${sysfs}/id"; then
+                sendspin::log "Cannot identify ALSA card ${index}; skipping it."
+                continue
+            fi
+            printf 'load-module module-alsa-card device_id=%s name=%s\n' \
+                "${index}" "${name//[^a-zA-Z0-9_.-]/_}"
         done
     fi
     echo 'load-module module-always-sink'

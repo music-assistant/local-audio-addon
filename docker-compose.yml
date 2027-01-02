@@ -21,6 +21,9 @@ services:
       # Without these files (including on HAOS), the manager infers them
       # from the current PulseAudio sample format.
       # - /proc/asound:/host/asound:ro
+      # Optional for bundled PulseAudio: use the host's udev database for card
+      # discovery and naming. Without it, keep USB DACs on the same ports.
+      # - /run/udev:/run/udev:ro
       # Host-Avahi mode. Bind-mount the host's system bus and the container
       # leaves its own dbus and avahi-daemon down, advertising through the
       # host's Avahi instead. Use it when the host already runs Avahi, which two
