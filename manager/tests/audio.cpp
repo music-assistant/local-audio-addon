@@ -5,6 +5,8 @@
 #include "device_store.h"
 #include "log_store.h"
 #include "instances.h"
+#include <boost/asio/co_spawn.hpp>
+#include <boost/asio/use_future.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
 #include <unistd.h>
@@ -66,6 +68,15 @@ struct AudioManager : Directory {
         io.run_for(std::chrono::milliseconds(150));
         REQUIRE(manager->startup().back() == "mqtt");
     }
+    AudioResponse request(std::string method, std::string path, nlohmann::json body) {
+        using namespace std::chrono_literals;
+        auto result = boost::asio::co_spawn(io, manager->request(method, path, "", body.dump()),
+                                            boost::asio::use_future);
+        auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (result.wait_for(0ms) != std::future_status::ready)
+            REQUIRE(io.run_one_until(deadline) == 1);
+        return result.get();
+    }
 };
 }
 
@@ -91,6 +102,40 @@ TEST_CASE_METHOD(AudioManager, "Launch checks saved formats against the current 
     std::string text{std::istreambuf_iterator<char>(args), {}};
     if (expected.empty()) REQUIRE(text.find("--audio-format") == text.npos);
     else REQUIRE(text.find("--audio-format\n" + expected + "\n") != text.npos);
+}
+
+TEST_CASE_METHOD(AudioManager, "The instance API validates, persists and clears audio options") {
+    start();
+    const std::string map = "fl,fr,rl,rr,fc,lfe";
+    auto player = request("POST", "/api/players", {{"id","desk"}, {"name","Desk"}, {"channel_map",map}});
+    REQUIRE(player.status == 201);
+    REQUIRE(player.body.at("channel_map") == map);
+    auto source = request("POST", "/api/line-ins", {{"id","usb"}, {"name","USB"},
+                          {"source","alsa_input.usb-LineIn"}, {"signal_threshold",-56.5}});
+    REQUIRE(source.status == 201);
+    REQUIRE(source.body.at("signal_threshold") == -56.5);
+    for (auto bad : nlohmann::json::array({"fl,fr,fl", 123})) {
+        auto result = request("PUT", "/api/players/desk", {{"channel_map", bad}});
+        REQUIRE(result.status == 400);
+        REQUIRE(result.body.at("error").get<std::string>().find("fl,fr,fc,lfe,rl,rr") != std::string::npos);
+    }
+    for (auto bad : nlohmann::json::array({-101, 0.1, "0", false})) {
+        auto result = request("PUT", "/api/line-ins/usb", {{"signal_threshold", bad}});
+        REQUIRE(result.status == 400);
+        REQUIRE(result.body.at("error").get<std::string>().find("-100 to 0 dBFS") != std::string::npos);
+    }
+    REQUIRE(request("PUT", "/api/players/desk", {{"signal_threshold", 0}}).status == 400);
+    REQUIRE(request("PUT", "/api/line-ins/usb", {{"channel_map", map}}).status == 400);
+    REQUIRE(store.load().at("desk").channel_map == map);
+    REQUIRE(store.load().at("usb").signal_threshold == -56.5);
+    REQUIRE(request("PUT", "/api/players/desk", {{"channel_map", map + ",sl,sr"}}).status == 200);
+    REQUIRE(request("PUT", "/api/line-ins/usb", {{"signal_threshold", 0}}).status == 200);
+    REQUIRE(store.load().at("desk").channel_map == map + ",sl,sr");
+    REQUIRE(store.load().at("usb").signal_threshold == 0);
+    REQUIRE(request("PUT", "/api/players/desk", {{"channel_map", nullptr}}).status == 200);
+    REQUIRE(request("PUT", "/api/line-ins/usb", {{"signal_threshold", nullptr}}).status == 200);
+    REQUIRE_FALSE(store.load().at("desk").channel_map);
+    REQUIRE_FALSE(store.load().at("usb").signal_threshold);
 }
 
 TEST_CASE_METHOD(Directory, "Player maps and line-in thresholds round-trip into CLI arguments") {

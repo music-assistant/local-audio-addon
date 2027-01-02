@@ -27,25 +27,25 @@ std::string pulse_format(std::string formats, const Formats* available) {
     return result;
 }
 
-static void validate_audio_options(const Instance& p) {
+void validate_audio_options(const Instance& p) {
     if (p.channel_map) {
         std::set<std::string_view> remaining{"fl", "fr", "fc", "lfe", "rl", "rr", "sl", "sr"};
         std::string_view list = *p.channel_map;
         for (;;) {
             auto comma = list.find(',');
             if (!remaining.erase(list.substr(0, comma)))
-                throw std::invalid_argument("Invalid channel_map speaker");
+                throw std::invalid_argument(channel_map_error);
             if (comma == list.npos) break;
             list.remove_prefix(comma + 1);
         }
         const bool surround51 = remaining.size() == 2 && remaining.contains("sl") &&
                                 remaining.contains("sr");
         if (p.source || (!remaining.empty() && !surround51))
-            throw std::invalid_argument("Expected a 5.1 or 7.1 player channel_map");
+            throw std::invalid_argument(channel_map_error);
     }
     if (p.signal_threshold && (!p.source || !std::isfinite(*p.signal_threshold) ||
                                *p.signal_threshold < -100 || *p.signal_threshold > 0))
-        throw std::invalid_argument("Expected line-in signal_threshold in -100..0 dBFS");
+        throw std::invalid_argument(signal_threshold_error);
 }
 
 Formats format_catalog(Capabilities caps, bool remap) {

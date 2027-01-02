@@ -25,6 +25,12 @@ struct Instance {
     std::optional<double> signal_threshold;
 };
 using Instances = std::map<std::string, Instance>;
+inline constexpr auto channel_map_error =
+    "channel_map must list fl,fr,fc,lfe,rl,rr (5.1) or fl,fr,fc,lfe,rl,rr,sl,sr (7.1) "
+    "once each in device order, separated by commas";
+inline constexpr auto signal_threshold_error =
+    "signal_threshold must be a finite number from -100 to 0 dBFS inclusive";
+void validate_audio_options(const Instance& p);
 
 struct InstanceStore {
     explicit InstanceStore(ConfigPaths config) : paths(std::move(config)) {}

@@ -249,7 +249,10 @@ json Advanced::players(bool sources) const {
         item["enabled"] = p.enabled;
         item["identity_guid"] = p.identity_guid;
         item[sources ? "source" : "device"] = p.device;
-        if (!sources) {
+        if (sources) {
+            item["signal_threshold"] = p.signal_threshold ? json(*p.signal_threshold) : json(nullptr);
+        } else {
+            item["channel_map"] = p.channel_map ? json(*p.channel_map) : json(nullptr);
             auto ms = store_.effective_buffer(p);
             item["buffer_ms"] = ms ? json(*ms) : json(nullptr);
             item["format"] = p.format;
@@ -393,7 +396,7 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
         co_return AudioResponse{200};
     }
     std::string command;
-    if (source && !create) {
+    if (source && !create && method != "PUT") {
         if (method != "POST" || action != "pair") co_return AudioResponse{405};
         command = "pair confirm";
     } else if (!create && method == "POST") {
@@ -404,6 +407,9 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
             if (action == "start" && supervisor_.managed(id)) co_return AudioResponse{409};
         } else co_return AudioResponse{404};
     } else if (method == "PUT" || create) {
+        if (source && !create && (body.size() != 1 || !body.contains("signal_threshold") ||
+                                  (!action.empty() && action != "signal_threshold")))
+            co_return AudioResponse{400};
         if (action == "volume")
             command = "player-vol " + std::to_string(number(body.at("volume"), 100));
         else if (action == "offset")
@@ -419,6 +425,14 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
                 else if (key == "server" && action.empty()) {
                     if (value.is_null()) p.server.reset();
                     else p.server = text(value);
+                } else if (key == "channel_map" && !source) {
+                    if (value.is_null()) p.channel_map.reset();
+                    else if (value.is_string()) p.channel_map = value.get<std::string>();
+                    else co_return AudioResponse{400, {{"error", channel_map_error}}};
+                } else if (key == "signal_threshold" && source) {
+                    if (value.is_null()) p.signal_threshold.reset();
+                    else if (value.is_number()) p.signal_threshold = value.get<double>();
+                    else co_return AudioResponse{400, {{"error", signal_threshold_error}}};
                 } else if (key == "buffer_ms" && !source) {
                     if (value.is_null()) p.buffer_ms.reset();
                     else {
@@ -433,6 +447,10 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
                 else if (key != "format" || source) co_return AudioResponse{400};
             }
             if (body.empty()) co_return AudioResponse{400};
+            try { validate_audio_options(p); }
+            catch (const std::invalid_argument& e) {
+                co_return AudioResponse{400, {{"error", e.what()}}};
+            }
         }
     } else co_return AudioResponse{405};
     if (!command.empty()) {
