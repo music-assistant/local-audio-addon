@@ -1,13 +1,8 @@
 # Music Assistant local audio
 
-Plays Music Assistant audio out of the machine it runs on — through ALSA, or
-through a PulseAudio or PipeWire server the host already runs.
+Play Music Assistant audio through the machine's own speakers, USB DAC or amplifier using ALSA, PipeWire or PulseAudio.
 
-This repository is packaging only. The player itself is
-[`sendspin-cpp-cli`](https://github.com/Sendspin/sendspin-cpp-cli), which lives
-upstream and is built here from a pinned ref — it is never forked into this
-repository. What this repository adds is a container image, and the Home
-Assistant app manifest in `local_audio/` that wraps the same image.
+This repository packages a pinned upstream [`sendspin-cpp-cli`](https://github.com/Sendspin/sendspin-cpp-cli) with a player manager and optional web UI. Docker Compose and the Home Assistant app in `local_audio/` use the same image.
 
 The image runs as root, like the Open Home Foundation's other app images. Under
 Compose the player alone can run as a regular user, see
@@ -35,18 +30,47 @@ I mdns: advertising _sendspin._tcp. as "Living Room" on port 8928 (path /sendspi
 the player is waiting to be picked up in Music Assistant's Sendspin provider,
 which then has to pair with it before it can play — see [Pairing](#pairing).
 
+## Basic Mode and Advanced Mode
+
+**Basic Mode** runs one player without needing the web UI. Choose its output in the Home Assistant app's **Audio** panel or use `SENDSPIN_OUTPUT` under Compose.
+
+**Advanced Mode** is optional. On Home Assistant OS (HAOS), use **Open Web UI** through Ingress. Under standalone Compose, open `http://127.0.0.1:8096` on the host and [enable write access](#standalone-write-access). Choose **Guided setup** to open the Setup Wizard, test outputs and promote to Advanced Mode. Signing in alone does not change modes.
+
+- **Multi-Player & Line-In:** Use **Players & Inputs** to give rooms separate players and share capture sources with Music Assistant.
+- **Sound Cards & Custom Sinks:** With PulseAudio, switch profiles, split multichannel outputs into mono or stereo sinks, or combine outputs. Profile changes affect everyone using that audio server.
+- **`default.pa` import:** Mount your existing file read-only and set `DEFAULT_PA_PATH` to its path inside the container. Scan with write access, review the proposed sinks and disable the original entries manually after import to avoid duplicates. HAOS does not mount the host file by default.
+- **12V Triggers & Webhooks:** Switch an amplifier with playback using a relay board or a virtual board with on/off webhook URLs.
+- **USB HID DAC Buttons:** Enable supported hardware controls for the DAC. Under Compose, pass through its input event device, not a keyboard.
+- **Home Assistant MQTT Discovery:** Configure your broker in **Settings & MQTT** or use the `MQTT_*` examples in [docker-compose.yml](docker-compose.yml). Environment values override saved settings.
+- **Troubleshooting:** Follow live logs, check **Stats for Nerds** per player or export redacted diagnostics with progress over server-sent events (SSE). Review the JSON before sharing.
+
+### Standalone write access
+
+The web UI defaults to loopback and read-only access. Mutations, `default.pa` scans and all diagnostics endpoints require write access. Keep the listener local: even with a token, status and logs are public and HTTP does not encrypt credentials.
+
+- **Token:** Uncomment `WEB_ADMIN_TOKEN` in [docker-compose.yml](docker-compose.yml), supply a long random value through the Compose environment outside version control and recreate the container with `docker compose up -d`. Sign in with that token and sign out when finished. This is not the Music Assistant pairing token.
+- **Single-user host:** Set `WEB_ALLOW_LOCAL_ADMIN: "true"` instead to let any local client write without a password. Without a token, startup fails unless `WEB_HOST` is `127.0.0.1` or `::1`.
+
+API clients can send `Authorization: Bearer <token>` or `POST /api/auth/login` with `{"token":"<token>"}` for an HttpOnly, SameSite=Strict session cookie. Check `GET /api/auth/status` and end the session with `POST /api/auth/logout`. In token mode, `GET /api/status` reports `auth_required: true`, `authenticated: false` and `read_only: true` until the request is authenticated.
+
+If MQTT is enabled, either write opt-in allows MQTT commands independently of browser sign-in. Restrict who can publish to command topics on your broker. Standalone web settings do not change HAOS Ingress.
+
+### Compose environment
+
 These environment variables are all optional:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SENDSPIN_NAME` | `Local Audio` | Name shown in Music Assistant |
-| `SENDSPIN_OUTPUT` | `default` | Where the audio goes, see below |
+| `SENDSPIN_OUTPUT` | `default` (`pulse` with bundled PulseAudio) | Where the audio goes, see below |
+| `PULSE_MODE` | `none` (`host` if `PULSE_SERVER` is set) | Use direct ALSA or native PipeWire, a host socket, or [bundled PulseAudio](#pulseaudio) |
+| `MOCK_HARDWARE` | `false` | Simulate audio cards and trigger boards for UI testing |
 | `SENDSPIN_LOG_LEVEL` | `info` | `none`, `error`, `warn`, `info`, `debug`, `verbose` |
 | `SENDSPIN_SERVER` | unset | Dial out to one server instead of being discovered |
 | `SENDSPIN_BUFFER_MS` | unset (the player uses 100) | How much audio the output keeps buffered, `10`–`2000` |
 | `SENDSPIN_SOCKET_DIR` | `/run/sendspin-cli/socket` | Directory in the container where the player creates `control.sock`, Compose only |
 | `SENDSPIN_PORT` | unset (the player uses `8928`) | The port the player listens on, `1024`–`65535` |
-| `WEB_HOST` | `127.0.0.1` | Bind address for the read-only web API, Compose only. Only the host can reach it by default. `0.0.0.0` exposes status and logs on all IPv4 interfaces without authentication. |
+| `WEB_HOST` | `127.0.0.1` | Web bind address, Compose only. `0.0.0.0` exposes status and logs on all IPv4 interfaces without authentication. |
 | `WEB_PORT` | `8096` | Web API port, `1`–`65535`, Compose only. If the port is busy, playback starts without the web API. |
 | `SENDSPIN_USER_ID` | unset (root) | Run the player as this user, `1`–`65534`, Compose only |
 | `SENDSPIN_USER_GROUP` | `SENDSPIN_USER_ID` | Its group, Compose only |
@@ -235,7 +259,7 @@ The image builds five of the player's backends: `null`, `stdout`, `alsa`,
 documents — a reserved name first, then `<backend>:<device>` split on the first
 colon, then anything else as an ALSA PCM name. So `null` discards the audio,
 which is useful for checking that discovery works before wiring up a sound card;
-`pulse` and `pipewire` reach a sound server on the host; and `default`, `hw:1,0`
+`pulse` and `pipewire` reach a sound server; and `default`, `hw:1,0`
 or any other unclaimed name is an ALSA PCM.
 
 To see what the container can reach:
@@ -263,11 +287,11 @@ covers what that looks like in a log and how long it keeps trying.
 
 ### PulseAudio
 
-Bind-mount the host's PulseAudio socket, point `PULSE_SERVER` at where it landed
-and set `SENDSPIN_OUTPUT` to `pulse`, or to `pulse:<sink>` for a specific one;
-`docker-compose.yml` carries the mount and the environment commented out. A bare
-`pulse` follows whichever sink the server calls default, resolved afresh at every
-stream.
+- **`PULSE_MODE=none`** starts no server. Use this for direct ALSA or native PipeWire.
+- **`PULSE_MODE=bundled`** runs PulseAudio inside the container against `/dev/snd`. Leave `SENDSPIN_OUTPUT` unset to use `pulse` and do not mount a host socket. The manager and players use `unix:/run/pulse/native`. HAOS always uses Home Assistant Audio instead.
+- **`PULSE_MODE=host`** uses the host's server. Bind-mount its socket, set `PULSE_SERVER=unix:/run/pulse/native` and choose `SENDSPIN_OUTPUT=pulse` for the server default or `pulse:<sink>` for a specific output. See the socket and cookie examples in [docker-compose.yml](docker-compose.yml).
+
+For bundled audio, `PA_SAMPLE_RATE` accepts whole numbers from 8000 to 384000 Hz (default 48000). `PA_SAMPLE_FORMAT` accepts `s16le`, `s24le` (default), `s24-32le`, `s32le` or `float32le`.
 
 A per-user socket lives under that user's `XDG_RUNTIME_DIR`, which is `0700`,
 and that is usually less of an obstacle than it looks: the bind mount is
@@ -391,7 +415,7 @@ and keeps the card's current `output:` side. PulseAudio itself accepts any profi
 including one that drops the sink. Anything else is a log line, and the player
 starts either way.
 
-For 5.1 or 7.1 playback, PulseAudio must expose six or eight channels on the selected output. If the card uses a stereo profile, select a surround profile in Advanced Mode under **Open Web UI -> Sound Cards**. With Compose, change the profile on the host instead.
+For 5.1 or 7.1 playback, PulseAudio must expose six or eight channels on the selected output. If the card uses a stereo profile, select a surround profile in Advanced Mode under **Sound Cards & Splits**.
 
 `local_pairing` is on by default there, and binds the endpoint to `172.30.32.1`,
 the host's side of Home Assistant OS's `hassio` network: Music Assistant runs on
@@ -436,13 +460,7 @@ access on a Home Assistant machine can already install a terminal app and do mor
 than that — but it does mean the two fields deserve the same care as any other
 root shell on the box.
 
-The app plays through the PulseAudio that Home Assistant maps in, and the sound
-card is chosen in the app's own Audio panel — it offers no output option of its
-own. It cannot open a card directly: the Supervisor grants an app no cgroup rule
-for the sound devices unless the app also asks for every other device on the
-machine. Naming an output at all is therefore a Compose-only capability — `hw:`
-and `plughw:` PCMs, and the `pulse` and `pipewire` backends alike — which is the
-reason to run the container rather than the app for an exclusively-held DAC.
+The app uses Home Assistant's PulseAudio. Choose the Basic Mode output in the app's **Audio** panel or assign PulseAudio sinks to individual players in Advanced Mode. For direct hardware access to a DAC through `hw:` or `plughw:`, use Compose instead.
 
 The app reaches Home Assistant's PulseAudio through the native `pulse` backend.
 Up to 0.2.0 it went through ALSA's pulse plugin instead, which is what `default`
@@ -454,32 +472,11 @@ the app restarts
 did for the plugin's NULL device: the `default-sink` the Audio panel writes into
 `client.conf`, which is also what the silent-output check below reads.
 
-The app also reads that PulseAudio sink once at start and names it in the log,
-with its level and the port it is routed to. If the sink is muted or at zero it
-warns with the `ha audio volume output` command that raises it; if the sink is
-routed to a port PulseAudio reports as unavailable — a socket with nothing in
-it — it says so and points at the Audio panel; and if the selected sink is not
-in the list at all, or there are no outputs, it says that too. Each of those is
-silence at every Music Assistant volume, and none of them is something the
-player can report, since it applies volume as software gain rather than through
-a mixer and never opens a mixer to ask. It never writes to the sink: the level
-and the routing are shared with every other app and belong to the Audio panel.
-The check is app-only: under Compose there is no PulseAudio to ask, and it does
-nothing.
+At startup the app logs the selected sink, its volume and its port. It warns about missing outputs or unavailable ports and suggests a `ha audio volume output` command for muted or silent sinks. This app-only check never changes the shared sink.
 
 ### When the output goes away mid-stream
 
-That check runs once, at start. The other half of "no sound" is an output that
-was working and then was not — Home Assistant's PulseAudio restarting under the
-plugin PCM, or a USB DAC pulled out — and the player recovers from that on its
-own rather than staying silent until the next track. It is worth knowing what
-that looks like in a pasted log, because the first line of it is an error and
-reads like a fault.
-
-This one is not app-only, unlike the check above. It belongs to the ALSA
-backend, so it covers the app — which is always on ALSA — and every Compose
-deployment naming a PCM, `default` and `hw:` alike. A Compose deployment on the
-native `pulse` or `pipewire` backends is not on this path.
+Under Compose, the ALSA backend tries to reopen a lost output, such as an unplugged USB DAC, during playback. This applies to `default` and `hw:` PCMs, not to native `pulse` or `pipewire` outputs or the Home Assistant app.
 
 The device going is reported once, with whatever ALSA called it:
 

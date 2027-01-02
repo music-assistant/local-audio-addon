@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Basic Mode still runs one player without a web UI. Optional Advanced Mode is available through HAOS Ingress and standalone Docker Compose.
+- Standalone access defaults to read-only on `127.0.0.1:8096`. Sign in with `WEB_ADMIN_TOKEN` or enable `WEB_ALLOW_LOCAL_ADMIN=true` on single-user loopback for changes, import scans and diagnostics.
+- Compose can run bundled PulseAudio (`PULSE_MODE=bundled`), use a host socket (`host`) or keep direct ALSA or native PipeWire (`none`). HAOS continues to use Home Assistant Audio.
+- Use the Setup Wizard to configure Sound Cards, Custom Sinks and multiple players. Add Line-In sources under **Players & Inputs** or import existing sink definitions from a mounted `default.pa` file.
+- Automate amplifiers with 12V Triggers and Webhooks, and enable USB HID DAC Buttons for volume and mute.
+- Home Assistant MQTT Discovery can expose controls through your broker. In token mode, MQTT commands remain available while the web UI is locked and read-only.
+- Follow live logs, inspect per-player Stats for Nerds and export redacted diagnostics with progress over SSE.
+
 ## 0.4.3
 
 - With Music Assistant 2.12 or later, the player can play 5.1 and 7.1 on a compatible sound card. If needed, select a PulseAudio surround profile in Advanced Mode under **Open Web UI -> Sound Cards** (#74).
@@ -9,10 +19,7 @@
 - In Advanced Mode, ingress clients can split multichannel outputs into
   mono or stereo sinks and combine outputs. The manager restores saved
   sinks and volumes at startup.
-- The `default.pa` importer is currently ingress-only. Set `DEFAULT_PA_PATH`
-  or `--default-pa-path` to a file visible inside the container. HAOS does
-  not mount the host's `default.pa` by default. Standalone Compose access
-  requires the authentication and opt-in planned for T11.
+- The `default.pa` importer launched for Ingress clients in this release. HAOS does not mount the host's `default.pa` by default.
 
 ## 0.4.1
 
