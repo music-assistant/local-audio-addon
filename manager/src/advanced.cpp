@@ -557,8 +557,7 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
             if (action == "start" && supervisor_.managed(id)) co_return AudioResponse{409};
         } else co_return AudioResponse{404};
     } else if (method == "PUT" || create) {
-        if (source && !create && (body.size() != 1 || !body.contains("signal_threshold") ||
-                                  (!action.empty() && action != "signal_threshold")))
+        if (source && !create && !action.empty() && action != "signal_threshold")
             co_return AudioResponse{400};
         if (action == "volume")
             command = "player-vol " + std::to_string(number(body.at("volume"), 100));
@@ -571,7 +570,13 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
                 if (create && (key == "id" || (source && key == "source"))) continue;
                 if (!action.empty() && key != (action == "auto-resume" ? "auto_resume" : action))
                     co_return AudioResponse{400};
-                if (key == "name" && action.empty()) p.name = text(value);
+                if ((key == "autostart" || key == "enabled") && action.empty()) {
+                    if (!value.is_boolean() || (key == "autostart" && body.contains("enabled") &&
+                                                body.at("enabled") != value))
+                        co_return AudioResponse{400};
+                    p.enabled = value.get<bool>();
+                } else if (source && !create && key != "signal_threshold") co_return AudioResponse{400};
+                else if (key == "name" && action.empty()) p.name = text(value);
                 else if (key == "server" && action.empty()) {
                     if (value.is_null()) p.server.reset();
                     else p.server = text(value);
