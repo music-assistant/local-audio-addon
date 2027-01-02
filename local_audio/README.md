@@ -26,8 +26,25 @@ synchronization protocol built into Music Assistant.
 4. If Music Assistant runs on this same Home Assistant system, it pairs with
    the player by itself. Otherwise pair it by hand — see below.
 
-Nothing else needs configuring. Music Assistant finds the player over mDNS and
-connects to it.
+That's **Basic Mode**: one player, discovered over mDNS, with no web UI needed. The app options below configure that player.
+
+## Optional Advanced Mode
+
+On Home Assistant OS, choose **Open Web UI** through Home Assistant Ingress. Open **Guided setup** to start the Setup Wizard, test your speakers and choose **Promote to Advanced Mode** when you're ready. Opening the UI doesn't change your setup.
+
+- **Multi-Player & Line-In:** Add room players and share connected audio sources under **Players & Inputs**.
+- **Sound Cards & Custom Sinks:** Switch PulseAudio profiles, split channels between rooms or combine outputs under **Sound Cards & Splits**.
+- **`default.pa` import:** Scan and review existing sink definitions before importing. HAOS does not mount the host's file by default. Under Compose, mount the file read-only, set `DEFAULT_PA_PATH` and disable the original entries manually after import.
+- **12V Triggers & Webhooks:** Switch an amplifier with playback using a supported relay board or send on/off webhooks from a virtual board.
+- **USB HID DAC Buttons:** Enable **Hardware Volume/Mute Buttons** for a supported DAC if its input device is accessible.
+- **Home Assistant MQTT Discovery:** Connect to your broker under **Settings & MQTT** to discover entities in Home Assistant. Restrict who can publish commands.
+- **Logs & Diagnostics:** Follow live logs, open **Stats for Nerds** on a player or export redacted diagnostics with progress over server-sent events (SSE). Review the JSON before sharing.
+
+### Using standalone Docker Compose instead
+
+The [Compose guide](https://github.com/music-assistant/local-audio-addon#standalone-write-access) covers the same UI outside Home Assistant. By default, `http://127.0.0.1:8096` is read-only. Set `WEB_ADMIN_TOKEN` and sign in, or use `WEB_ALLOW_LOCAL_ADMIN=true` on a trusted single-user loopback interface. Changes, import scans and diagnostics require write access. In token mode the UI is read-only while locked, but a configured MQTT bridge can still accept commands.
+
+For PulseAudio features, choose `PULSE_MODE=bundled` to run a server in the container or `PULSE_MODE=host` to use a mounted host socket. Use `PULSE_MODE=none` for direct ALSA or native PipeWire. These choices don't apply to HAOS, which always uses Home Assistant Audio.
 
 ## Pairing with Music Assistant
 
@@ -76,17 +93,14 @@ groups again, and remove the old one.
 
 ## Choosing where the sound comes out
 
-The **Audio** panel on this app's page in Home Assistant chooses the sound card.
-This is Home Assistant's own audio routing, shared by every app, and it is where
-a USB DAC gets selected. Nothing in this app's own configuration picks an
-output; the Audio panel is the whole answer.
+In Basic Mode, select your sound card or USB DAC in the **Audio** panel on this app's page in Home Assistant. Advanced Mode can assign separate PulseAudio sinks to players. The underlying audio server is shared with other apps.
 
 A USB DAC plugged in while the app is running is not picked up until the app is
 restarted.
 
 ### 5.1 and 7.1
 
-For 5.1 or 7.1 playback, the selected output must expose six or eight channels. If the card uses a stereo profile, go to **Open Web UI -> Sound Cards** in Advanced Mode and select the matching PulseAudio surround profile. This affects every app on the host. For HDMI, connect and turn on the receiver first.
+For 5.1 or 7.1 playback, the selected output must expose six or eight channels. If the card uses a stereo profile, go to **Open Web UI → Sound Cards & Splits** in Advanced Mode and select the matching PulseAudio surround profile. This affects every app on the host. For HDMI, connect and turn on the receiver first.
 
 Changing profiles can rename the output. If you selected it in the **Audio** panel, select the new output there and restart the app. Run `ha audio reload` if the new output isn't listed.
 
@@ -246,10 +260,7 @@ ha audio volume output --index 0 --unmute
 ha audio volume output --index 0 --volume 85
 ```
 
-`ha audio info` lists the outputs with their index; use the index of the one
-this app plays through, which is the one the log names. This app will not set
-the level for you — it is shared, so it stays yours to choose in the **Audio**
-panel.
+`ha audio info` lists the outputs with their index; use the index of the one this app plays through, which is the one the log names. Basic Mode leaves the shared level to the **Audio** panel. In Advanced Mode, check the saved volume limits too.
 
 If `ha audio info` shows the level is already up, the output may instead be
 routed to a port with nothing plugged into it — a line-out on a card whose
@@ -261,19 +272,7 @@ worth reading first.
 
 ### If the sound stops part-way through
 
-An output that was working and then goes away — Home Assistant's audio server
-restarting, or a USB DAC unplugged — no longer leaves this player silent until
-the next track. It notices, and keeps trying to open the output again: five
-attempts over about a minute, the first a couple of seconds after the sound
-stops and each following gap longer than the last. If the output comes back in
-that time the music picks up part-way through the track, with nothing to do at
-this end. Everything else playing in the group carries on undisturbed
-throughout.
-
-If it does not come back inside that minute the player stops asking and says so
-in its log, rather than retrying forever. Nothing is stuck: the next track opens
-the output afresh, so playing something new is the way back once whatever went
-missing is there again.
+If Home Assistant Audio restarts or a USB DAC is unplugged, check that the selected output is available again and start a new track. The ALSA retry schedule in the Compose guide doesn't apply to the app's native PulseAudio output.
 
 ## Controlling the player from another program
 

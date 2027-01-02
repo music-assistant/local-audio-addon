@@ -3,6 +3,8 @@ set -euo pipefail
 
 source /usr/lib/sendspin-cli/common.sh
 
+mkdir -p "${SENDSPIN_RUN_DIR}"
+sendspin::prepare_web_token
 sendspin::decide_daemons
 
 # Last, and guarded even though every path inside already returns success: a

@@ -1,5 +1,5 @@
 import { computed, inject, onMounted, onUnmounted, ref, shallowRef, type InjectionKey } from 'vue'
-import { request, socketUrl, type Player, type Status } from '../lib/api'
+import { request, socketUrl, type AuthStatus, type Player, type Status } from '../lib/api'
 
 type Snapshot = Status & { players: Player[] }
 
@@ -21,6 +21,7 @@ export function useManagerStream() {
   let delay = 1000
   let stopped = false
   let revision = 0
+  let authRevision = 0
 
   async function fallback() {
     const attempt = ++revision
@@ -69,17 +70,49 @@ export function useManagerStream() {
     }
   }
 
+  function disconnect() {
+    ++revision
+    clearTimeout(retry)
+    if (socket) {
+      socket.onclose = socket.onmessage = null
+      socket.close()
+    }
+  }
+
+  function applyAuth(auth: AuthStatus) {
+    if (stopped || !status.value) return
+    ++authRevision
+    // Each stream retains the credentials used at the WebSocket handshake.
+    disconnect()
+    status.value = { ...status.value, ...auth }
+    connection.value = 'Reconnecting'
+    wizardOpen.value = false
+    previews.value.clear()
+    void fallback()
+    connect()
+  }
+
+  async function checkAuth() {
+    if (!status.value?.auth_required) return
+    const attempt = ++authRevision
+    const auth = await request<AuthStatus>('auth/status').catch(() => null)
+    if (auth && attempt === authRevision && auth.authenticated !== status.value.authenticated)
+      applyAuth(auth)
+  }
+
   onMounted(() => {
+    window.addEventListener('focus', checkAuth)
+    window.addEventListener('manager-unauthorized', checkAuth)
     void fallback()
     connect()
   })
   onUnmounted(() => {
     stopped = true
-    ++revision
-    clearTimeout(retry)
-    socket?.close()
+    window.removeEventListener('focus', checkAuth)
+    window.removeEventListener('manager-unauthorized', checkAuth)
+    disconnect()
   })
-  return { status, connection, error, hardwareRevision, players, previews, wizardOpen }
+  return { status, connection, error, hardwareRevision, players, previews, wizardOpen, applyAuth }
 }
 
 export const managerKey: InjectionKey<ReturnType<typeof useManagerStream>> = Symbol('manager')

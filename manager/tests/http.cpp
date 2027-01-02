@@ -20,7 +20,7 @@ namespace ws = beast::websocket;
 using asio::ip::tcp;
 using nlohmann::json;
 
-template<bool Ingress>
+template<bool Ingress, bool Token = false, bool Local = false>
 struct HttpFixture {
     using Setup = std::function<void(const std::filesystem::path&)>;
     explicit HttpFixture(Setup setup = {}) : setup(std::move(setup)) {}
@@ -32,6 +32,7 @@ struct HttpFixture {
         std::make_shared<manager::ProcessSupervisor>(io, logs, [](int) {});
     manager::ManagedProcessSpec player() {
         if (setup) setup(data);
+        if (Token) manager::AtomicYaml::write_text(std::filesystem::path(data) / "token", "test-admin", 0600);
         manager::ManagedProcessSpec spec;
         spec.id = spec.name = "basic";
         spec.executable = std::string(data) + "/fake-player";
@@ -45,10 +46,13 @@ struct HttpFixture {
                                     .default_pa = std::filesystem::path(data) / "legacy.pa",
                                     .ingress_only = Ingress,
                                     .mock_hardware = true,
+                                    .allow_local_admin = Local,
+                                    .web_token_file = Token ? std::filesystem::path(data) / "token" : std::filesystem::path{},
                                     .basic_conf = std::filesystem::path(data) / "basic.conf",
                                     .basic = player()}, logs, supervisor};
     tcp::endpoint endpoint{asio::ip::address_v4::loopback(), server.port()};
     std::jthread worker{[this] { io.run(); }};
+    std::string authorization, cookie, origin;
     ~HttpFixture() {
         io.stop();
         worker.join();
@@ -67,6 +71,9 @@ struct HttpFixture {
         request.body() = std::move(body);
         request.prepare_payload();
         request.set(http::field::host, "localhost");
+        if (!authorization.empty()) request.set(http::field::authorization, authorization);
+        if (!cookie.empty()) request.set(http::field::cookie, cookie);
+        if (!origin.empty()) request.set(http::field::origin, origin);
         request.set("X-Ingress-Path", "/api/hassio_ingress/example");
         request.set("X-Forwarded-For", "172.30.32.2");
         http::write(socket, request);
@@ -78,6 +85,70 @@ struct HttpFixture {
 };
 using Fixture = HttpFixture<true>;
 using Standalone = HttpFixture<false>;
+using Locked = HttpFixture<false, true>;
+using LocalAdmin = HttpFixture<false, false, true>;
+
+TEST_CASE_METHOD(Locked, "Standalone Bearer access is per request and protects diagnostics and scans") {
+    auto status = json::parse(get("/api/status").body());
+    REQUIRE(status["read_only"] == true);
+    REQUIRE(status["auth_required"] == true);
+    REQUIRE(status["authenticated"] == false);
+    REQUIRE(get("/api/health").result_int() == 200);
+    REQUIRE(get("/").result_int() == 200);
+    for (auto path : {"/api/diagnostics/download?id=1", "/api/diagnostics/stream",
+                      "/api/sinks/import/scan", "/api/sinks/import%2Fscan"})
+        REQUIRE(get(path).result_int() == 401);
+    for (auto method : {http::verb::post, http::verb::put, http::verb::delete_})
+        REQUIRE(get("/api/players", false, method).result_int() == 401);
+    for (auto wrong : {"Bearer test-admi", "Bearer test-admin1", "Basic test-admin", "Bearer test-admiN"}) {
+        authorization = wrong;
+        REQUIRE(get("/api/logs", false, http::verb::delete_).result_int() == 401);
+    }
+    authorization = "Bearer test-admin";
+    REQUIRE(get("/api/logs", false, http::verb::delete_).result_int() == 200);
+    REQUIRE(json::parse(get("/api/status").body())["read_only"] == false);
+    auto report = get("/api/diagnostics/download");
+    REQUIRE(report.result_int() == 200);
+    REQUIRE(report.body().find("test-admin") == std::string::npos);
+    authorization.clear();
+    REQUIRE(get("/api/diagnostics/download").result_int() == 401);
+}
+
+TEST_CASE_METHOD(Locked, "Standalone session cookies are opaque and revoked on logout") {
+    REQUIRE(get("/api/auth/login", false, http::verb::post, R"({"token":"wrong"})").result_int() == 401);
+    auto login = get("/api/auth/login", false, http::verb::post, R"({"token":"test-admin"})");
+    REQUIRE(login.result_int() == 200);
+    std::string header(login[http::field::set_cookie]);
+    REQUIRE(header.find("HttpOnly") != std::string::npos);
+    REQUIRE(header.find("SameSite=Strict") != std::string::npos);
+    REQUIRE(header.find("test-admin") == std::string::npos);
+    cookie = "unrelated=a; " + header.substr(0, header.find(';'));
+    REQUIRE(json::parse(get("/api/auth/status").body())["authenticated"] == true);
+    REQUIRE(get("/api/logs/download").body().find("test-admin") == std::string::npos);
+    REQUIRE(get("/api/logs", false, http::verb::delete_).result_int() == 200);
+    REQUIRE(get("/api/auth/logout", false, http::verb::post).result_int() == 200);
+    REQUIRE(get("/api/logs", false, http::verb::delete_).result_int() == 401);
+}
+
+TEST_CASE_METHOD(LocalAdmin, "Local admin enables standalone writes but not cross-origin posts") {
+    auto status = json::parse(get("/api/status").body());
+    REQUIRE(status["auth_required"] == false);
+    REQUIRE(status["read_only"] == false);
+    REQUIRE(get("/api/logs", false, http::verb::delete_).result_int() == 200);
+    origin = "http://other.example";
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 403);
+}
+
+TEST_CASE("Standalone local admin requires an explicit loopback bind unless token protected") {
+    char app[] = "manager", local[] = "--allow-local-admin", host[] = "--listen-host";
+    char any[] = "0.0.0.0", ipv6[] = "::1", flag[] = "--web-token-file", file[] = "/run/token";
+    char* args[] = {app, local, host, any, flag, file};
+    REQUIRE(manager::ConfigPaths::parse(2, args).writable());
+    REQUIRE_THROWS_AS(manager::ConfigPaths::parse(4, args), std::invalid_argument);
+    REQUIRE(manager::ConfigPaths::parse(6, args).token_required());
+    args[3] = ipv6;
+    REQUIRE(manager::ConfigPaths::parse(4, args).writable());
+}
 
 TEST_CASE_METHOD(Fixture, "Broken trigger configuration does not abort player startup") {
     auto root = std::filesystem::path(data);

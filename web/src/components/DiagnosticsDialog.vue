@@ -2,9 +2,11 @@
 import { ref, watch } from 'vue'
 import { Download, FileSearch } from '@lucide/vue'
 import { apiUrl } from '@/lib/api'
+import { useManager } from '@/composables/useManagerStream'
 import Button from './ui/Button.vue'
 import Dialog from './ui/Dialog.vue'
 
+const { status } = useManager()
 const open = ref(false)
 const phases = ref<string[]>([])
 const download = ref('')
@@ -48,7 +50,7 @@ watch(open, (visible, _, cleanup) => {
 
 <template>
   <Dialog v-model:open="open" title="Diagnostics export">
-    <template #trigger><Button variant="outline"><FileSearch />Export diagnostics</Button></template>
+    <template #trigger><Button variant="outline" :disabled="!status || status.read_only"><FileSearch />Export diagnostics</Button></template>
     <div class="space-y-4">
       <p class="notice">IPv4 addresses and credentials are redacted. Review the JSON before sharing it.</p>
       <p role="status">{{ download ? 'Complete' : 'Collecting diagnostics' }} · {{ phases.length }} / 10</p>

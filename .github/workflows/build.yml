@@ -191,7 +191,7 @@ jobs:
         run: |
           apt-get update
           apt-get install --yes --no-install-recommends \
-            build-essential ca-certificates catch2 cmake git libboost-dev \
+            build-essential ca-certificates catch2 cmake git libboost-dev libssl-dev \
             libpulse-dev pkg-config libyaml-cpp-dev nlohmann-json3-dev zlib1g-dev \
             libftdi1-dev libusb-1.0-0-dev libhidapi-dev libcurl4-openssl-dev libmosquitto-dev
       - name: Check out

@@ -677,6 +677,7 @@ start_player() {
     local host_bus=''
     local pair key value
     local -a args
+    local -a standalone_env=()
 
     for pair in "$@"; do
         key=${pair%%=*}
@@ -689,6 +690,9 @@ start_player() {
             buffer_ms) buffer_ms=$value ;;
             port) port=$value ;;
             web_port) web_port=$value ;;
+            PULSE_MODE | WEB_HOST | WEB_ALLOW_LOCAL_ADMIN | MOCK_HARDWARE)
+                standalone_env+=(--env "$pair") ;;
+            web_admin_token) standalone_env+=(--env WEB_ADMIN_TOKEN) ;;
             audio_format) audio_format=$value ;;
             legacy_id) legacy_id=$value ;;
             allow_unpaired) allow_unpaired=$value ;;
@@ -804,6 +808,7 @@ start_player() {
         args+=(--env "SUPERVISOR_TOKEN=$SUPERVISOR_TOKEN")
         args+=(--env "SUPERVISOR_API=http://${SUPERVISOR_HOST}:${SUPERVISOR_PORT}")
     else
+        args+=("${standalone_env[@]}")
         if [ -n "$name" ]; then args+=(--env "SENDSPIN_NAME=$name"); fi
         if [ -n "$output" ]; then args+=(--env "SENDSPIN_OUTPUT=$output"); fi
         if [ -n "$log_level" ]; then args+=(--env "SENDSPIN_LOG_LEVEL=$log_level"); fi
@@ -1812,6 +1817,60 @@ check_compose_only_options() {
     done
 }
 
+check_standalone_manager() {
+    local url=http://127.0.0.1:8096/api code endpoint
+    local -a http
+    step 'bundled PulseAudio and standalone write authorization'
+    local WEB_ADMIN_TOKEN="smoke-admin-${RUN_PREFIX}"
+    export WEB_ADMIN_TOKEN
+    start_player PULSE_MODE=bundled web_admin_token=true
+    export -n WEB_ADMIN_TOKEN
+    wait_for_healthcheck "$PLAYER" 20 || fail 'bundled player did not start'
+    docker kill "$PLAYER" >/dev/null
+    docker start "$PLAYER" >/dev/null
+    wait_for_healthcheck "$PLAYER" 20 || fail 'bundled player did not recover after a forced stop'
+    docker exec "$PLAYER" pactl --server=unix:/run/pulse/native info >/dev/null ||
+        fail 'bundled PulseAudio is not responding'
+    http=(docker exec -i "$PLAYER" curl --noproxy '*' -sS --max-time 5)
+    for endpoint in sinks devices; do
+        code=$("${http[@]}" -o /dev/null -w '%{http_code}' "$url/$endpoint")
+        [ "$code" = 200 ] || fail "bundled $endpoint returned $code"
+    done
+    code=$("${http[@]}" -X DELETE -o /dev/null -w '%{http_code}' "$url/logs")
+    [ "$code" = 401 ] || fail "unauthorized log clear returned $code"
+    code=$(printf 'Authorization: Bearer %s\n' "$WEB_ADMIN_TOKEN" |
+        "${http[@]}" -H @- -o /dev/null -w '%{http_code}' "$url/sinks/import/scan")
+    [ "$code" = 404 ] || fail "unmounted default.pa scan returned $code"
+    printf 'Authorization: Bearer %s\n' "$WEB_ADMIN_TOKEN" |
+        "${http[@]}" -f -H @- -X DELETE "$url/logs" >/dev/null || fail 'authorized log clear failed'
+    [ "$(docker exec "$PLAYER" stat -c %a /run/sendspin-cli/web-admin-token)" = 600 ] ||
+        fail 'wrong token file permissions'
+    docker exec "$PLAYER" sh -c 'cat /proc/[0-9]*/cmdline 2>/dev/null || :; for p in /proc/[0-9]*; do
+        case $(cat "$p/comm" 2>/dev/null) in local-audio-man*|sendspin-cli) cat "$p/environ";; esac
+    done' >"$WORK_DIR/processes"
+    if grep -aF -e "$WEB_ADMIN_TOKEN" "$WORK_DIR/processes" "$(logs_of "$PLAYER")" >/dev/null; then
+        fail 'admin token leaked to logs, command lines or manager/player environment'
+    fi
+    docker stop --time 10 "$PLAYER" >/dev/null
+    assert_exit_code "$PLAYER" 0 'bundled audio stops cleanly'
+
+    step 'unsafe local admin bind'
+    start_player output=null WEB_ALLOW_LOCAL_ADMIN=true WEB_HOST=0.0.0.0
+    wait_for_exit "$PLAYER" 15 || fail 'unsafe local admin listener stayed up'
+    assert_exit_code "$PLAYER" 1 'unsafe local admin bind refused'
+    assert_log "$PLAYER" WEB_ALLOW_LOCAL_ADMIN 'startup names the unsafe option'
+
+    step 'mock standalone cards and triggers'
+    start_player output=null MOCK_HARDWARE=true WEB_ALLOW_LOCAL_ADMIN=true
+    wait_for_healthcheck "$PLAYER" 15 || fail 'mock player did not start'
+    http=(docker exec "$PLAYER" curl --noproxy '*' -fsS --max-time 5)
+    "${http[@]}" "$url/cards" | docker exec -i "$PLAYER" jq -e 'any(.[]; .card_name == "alsa_card.usb-Topping")' >/dev/null ||
+        fail 'mock card missing'
+    "${http[@]}" "$url/triggers/discover" | docker exec -i "$PLAYER" jq -e 'any(.[]; .name == "Mock Ro8")' >/dev/null ||
+        fail 'mock trigger missing'
+    pass 'standalone discovery serves mock cards and triggers'
+}
+
 # SENDSPIN_ID chose the client id up to 0.3, and upstream now refuses `id =` outright, since the
 # id is the public half of the player's keypair. A Compose file that still sets it has to start
 # a player anyway, and say once why the value went nowhere. Standalone only: the add-on never had
@@ -2517,6 +2576,7 @@ main() {
         check_supervisor_was_asked
         check_supervisor_unreachable
     else
+        check_standalone_manager
         check_leftover_id
     fi
 

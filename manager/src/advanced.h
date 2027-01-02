@@ -18,7 +18,7 @@ public:
     void enqueue_mqtt(MqttCommand command);
     void on_trigger(TriggerEvents::Callback callback) { trigger_ = std::move(callback); }
     boost::asio::awaitable<AudioResponse> request(std::string method, std::string path,
-                                                 std::string query, std::string body);
+                                                 std::string query, std::string body, bool authorized = false);
     nlohmann::json startup() const { return phases_; }
     nlohmann::json players(bool sources = false) const;
     const nlohmann::json& trigger_state() const { return trigger_state_; }

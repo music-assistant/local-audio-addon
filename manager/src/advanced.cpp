@@ -269,7 +269,7 @@ awaitable<void> Advanced::drain_mqtt_queue() {
     while (!busy_ && !mqtt_queue_.empty()) {
         auto cmd = std::move(mqtt_queue_.front());
         mqtt_queue_.pop_front();
-        auto result = co_await request(cmd.method, cmd.path, "", cmd.body.dump());
+        auto result = co_await request(cmd.method, cmd.path, "", cmd.body.dump(), store_.paths.writable());
         if (result.status >= 400)
             logs_->append({{}, "error", "mqtt", "manager", cmd.method + " " + cmd.path +
                            " failed (status " + std::to_string(result.status) + ")"});
@@ -647,16 +647,16 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
 }
 
 awaitable<AudioResponse> Advanced::request(std::string method, std::string path,
-                                           std::string query, std::string body) try {
+                                           std::string query, std::string body, bool authorized) try {
+    authorized = store_.paths.ingress_only || (authorized && store_.paths.writable());
+    if (method != "GET" && !authorized) co_return AudioResponse{403};
     if (path == "/api/triggers" || path.starts_with("/api/triggers/")) {
-        if (method != "GET" && !store_.paths.ingress_only) co_return AudioResponse{403};
         if (!trigger_error_.empty()) co_return AudioResponse{503, {{"error", trigger_error_}}};
         if (method != "GET" && (!triggers_ready_ || busy_)) co_return AudioResponse{409};
         co_return co_await asio::co_spawn(relay_worker_,
-            trigger_request(method, path, body, store_.paths.ingress_only), use_awaitable);
+            trigger_request(method, path, body, authorized), use_awaitable);
     }
     if (method != "GET") {
-        if (!store_.paths.ingress_only) co_return AudioResponse{403};
         if (!startup_error_.empty()) co_return AudioResponse{503, {{"error", startup_error_}}};
         if (busy_) co_return AudioResponse{409};
         auto parsed = body.empty() ? json::object() : json::parse(body);
@@ -694,7 +694,7 @@ awaitable<AudioResponse> Advanced::request(std::string method, std::string path,
     }
     if (path == "/api/line-ins") {
         AudioResponse result{200, players(true)};
-        if (!store_.paths.ingress_only) co_return result;
+        if (!authorized) co_return result;
         for (auto& entry : result.body) {
             auto id = entry.at("id").get<std::string>();
             if (!items_.contains(id) || !entry["running"].get<bool>()) continue;

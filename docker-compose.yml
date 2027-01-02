@@ -8,12 +8,22 @@ services:
     network_mode: host
     devices:
       - /dev/snd:/dev/snd
+      # Optional 12V trigger boards: map only the device you use (FTDI USB, HID relay, serial or GPIO).
+      # - /dev/bus/usb/001/004:/dev/bus/usb/001/004
+      # - /dev/hidraw0:/dev/hidraw0
+      # - /dev/ttyUSB0:/dev/ttyUSB0
+      # - /dev/gpiochip0:/dev/gpiochip0
+      # USB HID DAC buttons: substitute the DAC's event node, not a keyboard.
+      # - /dev/input/event4:/dev/input/event4:r
     volumes:
       - local-audio-data:/data
       # Optional: expose ALSA's DAC formats and rates for direct probing.
       # Without these files (including on HAOS), the manager infers them
       # from the current PulseAudio sample format.
       # - /proc/asound:/host/asound:ro
+      # Optional for bundled PulseAudio: use the host's udev database for card
+      # discovery and naming. Without it, keep USB DACs on the same ports.
+      # - /run/udev:/run/udev:ro
       # Host-Avahi mode. Bind-mount the host's system bus and the container
       # leaves its own dbus and avahi-daemon down, advertising through the
       # host's Avahi instead. Use it when the host already runs Avahi, which two
@@ -35,7 +45,7 @@ services:
       # Optional legacy sink import: pair this mount with DEFAULT_PA_PATH
       # below. A read-only mount leaves the original entries active; disable
       # them manually after import. HAOS does not mount the host's default.pa.
-      # Scan and import require ingress; standalone Compose still returns 403.
+      # Scan and import require write access; see WEB_ADMIN_TOKEN below.
       # - /etc/pulse/default.pa:/host/pulse/default.pa:ro
       # Native PipeWire output. The same shape, for a host running PipeWire; use
       # `pipewire` or `pipewire:<node>`. It reaches the same server `pulse` does
@@ -49,12 +59,22 @@ services:
       # Name shown in Music Assistant. Left unset every container is called
       # `Local Audio`, so name them when running more than one on a network.
       # SENDSPIN_NAME: Living Room
-      # `default` follows /etc/asound.conf, `pulse` and `pipewire` reach a sound
-      # server on the host through the native backends, a bare name that is none
-      # of those is an ALSA PCM such as `hw:1,0`, and `null` discards the audio.
+      # Choose one PulseAudio mode. With neither PULSE_MODE nor PULSE_SERVER set, use ALSA or native PipeWire.
+      # PULSE_MODE: none
+      # SENDSPIN_OUTPUT: default
+      # For native PipeWire, use SENDSPIN_OUTPUT: pipewire with the socket mount and PIPEWIRE_REMOTE.
+      # Bundled: leave SENDSPIN_OUTPUT unset for pulse. Do not mount a host PulseAudio socket.
+      # PULSE_MODE: bundled
+      # PA_SAMPLE_RATE: "48000"
+      # PA_SAMPLE_FORMAT: s24le
+      # Host: mount the host socket above and set PULSE_SERVER (and cookie if needed) below.
+      # PULSE_MODE: host
+      # SENDSPIN_OUTPUT: pulse
       # `docker exec ma-local-audio sendspin-cli -l` lists what this container
       # can actually see, sound-server sinks and nodes included.
-      SENDSPIN_OUTPUT: default
+      # For a hardware-free UI demo, remove the devices section and use both settings below.
+      # MOCK_HARDWARE: "true"
+      # SENDSPIN_OUTPUT: "null"
       # Run the player, and only the player, as this user instead of root. The
       # control socket belongs to it. SENDSPIN_USER_GROUP defaults to the same
       # number.
@@ -86,12 +106,23 @@ services:
       # 65535. Left unset the player uses 8928. A second player on the same host
       # needs its own port, and its own /data volume.
       # SENDSPIN_PORT: 8928
-      # The read-only web API listens on host loopback by default. Setting
-      # WEB_HOST to 0.0.0.0 exposes status and logs on all IPv4 interfaces
-      # without authentication. A busy web port disables the API, not playback.
-      # For two web APIs on one host, use WEB_PORT 8096 and 8097 respectively.
+      # Read-only by default. Keep loopback: status and logs are public even in token mode.
       # WEB_HOST: 127.0.0.1
-      # WEB_PORT: 8096
+      # For another instance on the same host, change this to WEB_PORT: "8097".
+      WEB_PORT: "8096"
+      # Choose one write opt-in. Supply a strong token outside this file for browser login or Bearer auth.
+      # WEB_ADMIN_TOKEN: "${WEB_ADMIN_TOKEN:?Set WEB_ADMIN_TOKEN}"
+      # Alternatively, allow all local clients to write without a token (single-user loopback only).
+      # WEB_ALLOW_LOCAL_ADMIN: "true"
+      # Optional Home Assistant MQTT Discovery. Restrict broker access: write mode enables commands even while the UI is locked.
+      # MQTT_ENABLED: "true"
+      # MQTT_HOST: mqtt.example.org
+      # MQTT_PORT: "8883"
+      # MQTT_USE_TLS: "true"
+      # MQTT_USERNAME: local_audio
+      # MQTT_PASSWORD: "${MQTT_PASSWORD:?Set MQTT_PASSWORD}"
+      # MQTT_DISCOVERY_PREFIX: homeassistant
+      # MQTT_BASE_TOPIC: local_audio
       # Move one format to the front of the list this player advertises, as
       # <codec>:<rate>:<depth>:<channels> -- for the DAC that is only happy in
       # one shape. A format the output cannot advertise stops the player from
