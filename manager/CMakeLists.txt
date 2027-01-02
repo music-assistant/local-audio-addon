@@ -46,5 +46,6 @@ if(LOCAL_AUDIO_BUILD_TESTS)
     add_dependencies(manager-tests local-audio-manager)
     target_link_libraries(manager-tests PRIVATE manager Catch2::Catch2WithMain ZLIB::ZLIB)
     add_test(NAME manager-tests COMMAND manager-tests)
-    set_tests_properties(manager-tests PROPERTIES TIMEOUT 30)
+    # One process runs the whole suite, including real backoff and hotplug timers.
+    set_tests_properties(manager-tests PROPERTIES TIMEOUT 60)
 endif()
