@@ -167,11 +167,9 @@ the sections below cover.
 
 ## Pairing
 
-From 0.4 of the player, every connection is Noise-encrypted and a server has to
-**pair** with the player once before it may play. The server has to speak
-Sendspin 1.0.0-rc1: in Music Assistant, a Sendspin provider built on aiosendspin
-10 or later. A server that has not paired can connect, but stays idle, and
-`sendspin-cli status` shows `trust: unpaired` for it.
+Since player 0.4, every connection is Noise-encrypted and a server has to **pair** with the player once before it may play. An unpaired server can connect but stays idle, and `sendspin-cli status` shows `trust: unpaired` for it.
+
+Player v1.1.0 requires a server that speaks Sendspin 1.0.0-rc1 and sends valid group IDs. In Music Assistant, that means a Sendspin provider built on aiosendspin 11 or later.
 
 There are three ways in:
 

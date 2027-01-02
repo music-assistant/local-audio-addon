@@ -10,10 +10,7 @@ synchronization protocol built into Music Assistant.
 
 ## What you need
 
-- A Music Assistant whose Sendspin support speaks Sendspin 1.0.0-rc1 — built on
-  aiosendspin 10 or later. An older one cannot connect to this player at all.
-  Sendspin is built into Music Assistant and cannot be turned off, so there is
-  nothing to enable.
+- Music Assistant with Sendspin support built on aiosendspin 11 or later. Player v1.1.0 disconnects from older servers that send invalid group IDs. Sendspin is built into Music Assistant, so there is nothing to enable.
 - Music Assistant and this player on the same local network. Discovery and audio
   both stay on the LAN; there is no reverse proxy, HTTPS or VPN story.
 - Something to play through, wired to this machine.
