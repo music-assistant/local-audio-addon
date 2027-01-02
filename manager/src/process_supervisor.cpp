@@ -1,4 +1,5 @@
 #include "process_supervisor.h"
+#include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/posix/stream_descriptor.hpp>
 #include <boost/asio/read_until.hpp>
@@ -35,6 +36,24 @@ struct ProcessSupervisor::Child : std::enable_shared_from_this<Child> {
     PlayerStatusKv status;
     unsigned pipes{};
     bool querying{};
+    asio::cancellation_signal cancel;
+    std::chrono::steady_clock::time_point retry_watch{};
+    std::chrono::seconds watch_delay{1};
+
+    void cancel_status() {
+        poll.cancel();
+        cancel.emit(asio::cancellation_type::terminal);
+    }
+
+    void publish(PlayerStatusKv next) {
+        status = std::move(next);
+        if (spec.on_status) spec.on_status(status);
+        if (status.paired_servers.value_or(0) > 0) {
+            auto& args = spec.args;
+            auto it = std::find(args.begin(), args.end(), "--pairing-token-endpoint");
+            if (it != args.end() && it + 1 != args.end()) args.erase(it, it + 2);
+        }
+    }
 
     Child(asio::io_context& io, ManagedProcessSpec spec)
         : spec(std::move(spec)), out(io), err(io), restart(io), poll(io), drain(io) {}
@@ -141,7 +160,7 @@ asio::awaitable<void> ProcessSupervisor::stop(std::string id) {
     auto child = children_.at(id);
     child->removing = true;
     child->restart.cancel();
-    child->poll.cancel();
+    child->cancel_status();
     if (child->pid) kill(child->pid, SIGTERM);
     asio::steady_timer wait(io_);
     auto deadline = std::chrono::steady_clock::now() + 1500ms;
@@ -164,6 +183,8 @@ void ProcessSupervisor::spawn(Child& child) {
     child.pid = pid;
     child.started = std::chrono::steady_clock::now();
     child.querying = false;
+    child.retry_watch = {};
+    child.watch_delay = 1s;
     child.pipes = 2;
     child.status = {};
     const auto& source = child.spec.restart_policy == RestartPolicy::ExponentialBackoff
@@ -194,7 +215,7 @@ void ProcessSupervisor::reap() {
                 child.pid = 0;
                 child.signaled = WIFSIGNALED(status);
                 child.exit_code = child.signaled ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
-                child.poll.cancel();
+                child.cancel_status();
                 child.status.connected = false;
                 if (!child.pipes) finished(child);
                 else {
@@ -237,7 +258,7 @@ void ProcessSupervisor::stop_all() {
     stopping_ = true;
     for (auto& [id, child] : children_) {
         child->restart.cancel();
-        child->poll.cancel();
+        child->cancel_status();
         if (child->pid) kill(child->pid, SIGTERM);
     }
     deadline_.expires_after(1500ms);
@@ -264,28 +285,45 @@ void ProcessSupervisor::status_client(bool joined) {
 }
 
 void ProcessSupervisor::poll(Child& child, std::chrono::milliseconds delay) {
-    if (stopping_ || !child.pid || child.querying || child.spec.control_socket.empty()) return;
+    if (stopping_ || child.removing || !child.pid || child.querying || child.spec.control_socket.empty()) return;
     child.poll.expires_after(delay);
     child.poll.async_wait([this, ptr = child.shared_from_this()](boost::system::error_code ec) {
         auto& child = *ptr;
         if (ec || stopping_ || child.removing || !child.pid || child.querying) return;
         child.querying = true;
-        asio::co_spawn(io_, ControlSocket::query_status_kv(child.spec.control_socket),
-            [this, ptr, pid = child.pid](std::exception_ptr error, PlayerStatusKv status) {
-                auto& child = *ptr;
-                if (child.pid != pid || stopping_ || child.removing) return;
-                child.querying = false;
-                if (!error) {
-                    child.status = std::move(status);
-                    if (child.spec.on_status) child.spec.on_status(child.status);
-                    if (child.status.paired_servers.value_or(0) > 0) {
-                        auto& args = child.spec.args;
-                        auto it = std::find(args.begin(), args.end(), "--pairing-token-endpoint");
-                        if (it != args.end() && it + 1 != args.end()) args.erase(it, it + 2);
+        auto active = [this, ptr, pid = child.pid] {
+            return ptr->pid == pid && !stopping_ && !ptr->removing;
+        };
+        auto slot = child.cancel.slot();
+        if (std::chrono::steady_clock::now() >= child.retry_watch) {
+            auto update = [active, ptr](PlayerStatusKv status) {
+                if (active()) ptr->publish(std::move(status));
+            };
+            asio::co_spawn(io_, ControlSocket::watch(child.spec.control_socket, update),
+                asio::bind_cancellation_slot(slot, [this, active, ptr](std::exception_ptr error) {
+                    if (!active()) return;
+                    ptr->querying = false;
+                    ptr->retry_watch = std::chrono::steady_clock::now() + ptr->watch_delay;
+                    ptr->watch_delay = std::min(60s, ptr->watch_delay * 2);
+                    try {
+                        if (error) std::rethrow_exception(error);
+                    } catch (const ControlError& e) {
+                        if (e.kind == ControlError::rejected)
+                            ptr->retry_watch = std::chrono::steady_clock::time_point::max();
                     }
-                } else child.status.connected = false;
-                poll(child, viewers_ || child.spec.on_status ? 1s : 5s);
-            });
+                    poll(*ptr, 0ms);
+                }));
+            return;
+        }
+        asio::co_spawn(io_, ControlSocket::query_status_kv(child.spec.control_socket),
+            asio::bind_cancellation_slot(slot, [this, active, ptr](std::exception_ptr error,
+                                                                   PlayerStatusKv status) {
+                if (!active()) return;
+                ptr->querying = false;
+                if (!error) ptr->publish(std::move(status));
+                else ptr->status.connected = false;
+                poll(*ptr, viewers_ || ptr->spec.on_status ? 1s : 5s);
+            }));
     });
 }
 

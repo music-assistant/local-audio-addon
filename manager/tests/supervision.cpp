@@ -85,6 +85,88 @@ TEST_CASE("Control socket reads a complete reply and bounds stalled requests") {
     }
 }
 
+TEST_CASE("Supervisor watches changes and falls back to status-kv without overlapping requests") {
+    asio::io_context io;
+    auto path = "/tmp/manager-watch-" + std::to_string(getpid()) + ".sock";
+    Local::acceptor listener(io, Local::endpoint(path));
+    listener.non_blocking(true);
+    bool done = false;
+    ProcessSupervisor supervisor(io, std::make_shared<LogStore>(), [&](int) { done = true; });
+    ManagedProcessSpec spec;
+    spec.id = "basic";
+    spec.executable = "/bin/sleep";
+    spec.args = {"10"};
+    spec.control_socket = path;
+    std::vector<std::string> states;
+    spec.on_status = [&](const PlayerStatusKv& status) { states.push_back(status.state); };
+    supervisor.start(spec);
+    auto accept = [&](std::string command) {
+        auto socket = listener.accept();
+        socket.non_blocking(true);
+        std::string request;
+        asio::read_until(socket, asio::dynamic_buffer(request), '\n');
+        REQUIRE(request == command + "\n");
+        return socket;
+    };
+    io.run_for(200ms);
+    auto peer = accept("watch");
+    SECTION("fragmented and batched snapshots update callbacks and UI without polling") {
+        asio::write(peer, asio::buffer(std::string("ok\nconnected=1\nstate=paused\n")));
+        io.run_for(20ms);
+        REQUIRE(states.empty());
+        asio::write(peer, asio::buffer(std::string("\nconnected=1\nstate=playing\npairing_code=123456\n\n")));
+        io.run_for(50ms);
+        REQUIRE(states == std::vector<std::string>{"paused", "playing"});
+        REQUIRE(supervisor.playing("basic"));
+        REQUIRE(supervisor.players().dump().find("123456") == std::string::npos);
+        supervisor.status_client(true);
+        io.run_for(1100ms);
+        boost::system::error_code ec;
+        listener.accept(ec);
+        REQUIRE(ec == asio::error::would_block);
+        auto stopped = asio::co_spawn(io, supervisor.stop("basic"), asio::use_future);
+        io.run_for(200ms);
+        REQUIRE(stopped.wait_for(0ms) == std::future_status::ready);
+        stopped.get();
+        char byte;
+        peer.read_some(asio::buffer(&byte, 1), ec);
+        REQUIRE(ec == asio::error::eof);
+    }
+    SECTION("shutdown cancels even a stalled handshake") {
+        supervisor.stop_all();
+        io.run_for(200ms);
+        boost::system::error_code ec;
+        char byte;
+        peer.read_some(asio::buffer(&byte, 1), ec);
+        REQUIRE(ec == asio::error::eof);
+        REQUIRE(states.empty());
+    }
+    SECTION("unsupported or interrupted watches fall back immediately") {
+        SECTION("rejected") {
+            asio::write(peer, asio::buffer(std::string("error usage: unknown command\n")));
+        }
+        SECTION("legacy empty reply") {
+            asio::write(peer, asio::buffer(std::string("ok\n")));
+        }
+        SECTION("closed after initial status") {
+            asio::write(peer, asio::buffer(std::string("ok\nstate=paused\n\n")));
+        }
+        peer.close();
+        io.run_for(50ms);
+        auto poll = accept("status-kv");
+        asio::write(poll, asio::buffer(std::string("ok\nconnected=1\nstate=playing\n")));
+        poll.close();
+        io.run_for(50ms);
+        REQUIRE_FALSE(states.empty());
+        REQUIRE(states.back() == "playing");
+        REQUIRE(supervisor.playing("basic"));
+    }
+    unlink(path.c_str());
+    supervisor.stop_all();
+    io.run_for(100ms);
+    REQUIRE(done);
+}
+
 TEST_CASE("Supervisor drains both pipes, reaps children and propagates failures") {
     asio::io_context io;
     auto logs = std::make_shared<LogStore>();
