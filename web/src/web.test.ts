@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import { defineComponent, h, nextTick, provide } from 'vue'
+import { defineComponent, h, nextTick, provide, ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { apiUrl, request, socketUrl } from './lib/api'
 import { managerKey, useManagerStream } from './composables/useManagerStream'
@@ -167,14 +167,14 @@ it('renders hardware and now playing, deferring only the dragged volume', async 
 })
 
 it('merges overlapping logs and freezes the visible list while paused', async () => {
-  const wrapper = mount(LogsView)
+  const wrapper = mount(LogsView, { global: { provide: { [managerKey]: { status: ref(status) } } } })
   await flushPromises()
   sockets[0].sendFrame([log])
-  await wrapper.get('[role=switch]').trigger('click')
+  await wrapper.get('[aria-label="Live logs"]').trigger('click')
   sockets[0].sendFrame({ ...log, message: 'Second' })
   await nextTick()
   expect(wrapper.get('pre').text().split('\n')).toHaveLength(1)
-  await wrapper.get('[role=switch]').trigger('click')
+  await wrapper.get('[aria-label="Live logs"]').trigger('click')
   expect(wrapper.get('pre').text()).toContain('Second')
   await wrapper.get('input').setValue('Started')
   expect(wrapper.get('pre').text()).not.toContain('Second')

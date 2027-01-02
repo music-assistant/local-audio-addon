@@ -9,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <future>
 #include <fstream>
+#include <sstream>
 #include <thread>
 #include <zlib.h>
 
@@ -77,6 +78,185 @@ struct HttpFixture {
 };
 using Fixture = HttpFixture<true>;
 using Standalone = HttpFixture<false>;
+
+TEST_CASE_METHOD(Standalone, "Observability and settings mutations require ingress") {
+    for (auto path : {"/api/settings", "/api/mqtt"}) {
+        REQUIRE(get(path).result_int() == 200);
+        REQUIRE(get(path, false, http::verb::put, "{}").result_int() == 403);
+    }
+    REQUIRE(get("/api/logs", false, http::verb::delete_).result_int() == 403);
+}
+
+TEST_CASE_METHOD(Fixture, "Log download redacts credentials and clearing removes history") {
+    logs->append({{}, "info", "audio", "manager", "Connected to 192.168.0.15"});
+    for (auto secret : {"mqtt://alice:private@host", "password: private word",
+                        "Pairing code: 012345", "pending_pin=012345", "PSK=private", "token private"})
+        logs->append({{}, "warn", "player", "desk", secret});
+    REQUIRE(json::parse(get("/api/logs").body()).size() >= 7);
+    auto download = get("/api/logs/download");
+    REQUIRE(download[http::field::content_type].starts_with("text/plain"));
+    REQUIRE(download[http::field::content_disposition].starts_with("attachment"));
+    REQUIRE(download.body().find("Connected to [IPv4]") != std::string::npos);
+    for (auto value : {"alice", "private", "012345", "192.168.0.15"})
+        REQUIRE(download.body().find(value) == std::string::npos);
+    REQUIRE(get("/api/logs", false, http::verb::delete_).result_int() == 200);
+    REQUIRE(json::parse(get("/api/logs").body()).empty());
+}
+
+TEST_CASE_METHOD(Fixture, "Settings persist without promoting Basic or discarding advanced keys") {
+    auto path = std::filesystem::path(data) / "advanced/config.yaml";
+    auto put = [&](std::string body) { return get("/api/settings", false, http::verb::put, body); };
+    REQUIRE(json::parse(get("/api/settings").body()).at("buffer_ms").is_null());
+    for (auto invalid : {R"({"buffer_seconds":1})", R"({"reset_sinks":1})",
+                         R"({"buffer_ms":9})", R"({"buffer_ms":2001})", R"({"buffer_ms":10.5})",
+                         R"({"base_source_port":65536})", R"({"base_player_port":22})",
+                         R"({"advanced_mode":true})", R"({"base_source_port":8928})"})
+        REQUIRE(put(invalid).result_int() == 400);
+    REQUIRE_FALSE(std::filesystem::exists(path));
+    json settings = {{"buffer_ms", 10}, {"reset_sinks", false},
+                     {"base_player_port", 9000}, {"base_source_port", 9100}};
+    REQUIRE(put(settings.dump()).result_int() == 200);
+    REQUIRE_FALSE(manager::AtomicYaml::advanced(path));
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    REQUIRE(json::parse(get("/api/settings").body()) == settings);
+    REQUIRE(put(R"({"buffer_ms":2000})").result_int() == 200);
+    REQUIRE(manager::AtomicYaml::advanced(path));
+    REQUIRE(YAML::LoadFile(path)["base_player_port"].as<int>() == 9000);
+    REQUIRE(json::parse(get("/api/players/basic/stats").body())["buffer_ms"] == 2000);
+}
+
+TEST_CASE_METHOD(Fixture, "Changing buffer-ms restarts only inheriting players and preserves overrides") {
+    auto root = std::filesystem::path(data);
+    auto stats = [&](std::string id) { return json::parse(get("/api/players/" + id + "/stats").body()); };
+    auto conf = [&](std::string id) {
+        std::ifstream input(root / "run/players" / (id + ".conf"));
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    std::ofstream(root / "basic.conf") << "buffer-ms = 150\n";
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    REQUIRE(stats("basic")["buffer_ms"] == 150);
+    REQUIRE(get("/api/players", false, http::verb::post,
+                R"({"id":"desk","name":"Desk","buffer_ms":300})").result_int() == 201);
+    REQUIRE(get("/api/players", false, http::verb::post,
+                R"({"id":"hall","name":"Hall"})").result_int() == 201);
+    REQUIRE(conf("hall").find("buffer-ms") == std::string::npos);
+    auto basic = stats("basic"), desk = stats("desk"), hall = stats("hall");
+    REQUIRE(get("/api/settings", false, http::verb::put, R"({"buffer_ms":800})").result_int() == 200);
+    REQUIRE(stats("basic")["pid"] != basic["pid"]);
+    REQUIRE(stats("hall")["pid"] != hall["pid"]);
+    REQUIRE(stats("desk")["pid"] == desk["pid"]);
+    REQUIRE(conf("basic").find("buffer-ms = 800\n") != std::string::npos);
+    REQUIRE(conf("hall").find("buffer-ms = 800\n") != std::string::npos);
+    REQUIRE(conf("desk").find("buffer-ms = 300\n") != std::string::npos);
+    REQUIRE(stats("desk")["buffer_ms"] == 300);
+    manager::InstanceStore saved({.data = root});
+    REQUIRE(saved.load().at("desk").buffer_ms == 300);
+    REQUIRE(get("/api/settings", false, http::verb::put, R"({"buffer_ms":null})").result_int() == 200);
+    REQUIRE(conf("hall").find("buffer-ms") == std::string::npos);
+    REQUIRE(stats("hall").at("buffer_ms").is_null());
+    REQUIRE(conf("basic").find("buffer-ms = 150\n") != std::string::npos);
+    REQUIRE(get("/api/players/desk", false, http::verb::put, R"({"buffer_ms":9})").result_int() == 400);
+    REQUIRE(get("/api/players/desk", false, http::verb::put, R"({"buffer_ms":null})").result_int() == 200);
+    REQUIRE(conf("desk").find("buffer-ms") == std::string::npos);
+}
+
+TEST_CASE_METHOD(Fixture, "Only supported legacy seconds migrate to milliseconds") {
+    auto path = std::filesystem::path(data) / "advanced/config.yaml";
+    manager::AtomicYaml::write(path, YAML::Load("advanced_mode: false\nbuffer_seconds: 30"));
+    REQUIRE(json::parse(get("/api/settings").body()).at("buffer_ms").is_null());
+    manager::AtomicYaml::write(path, YAML::Load("advanced_mode: false\nbuffer_seconds: 1"));
+    REQUIRE(json::parse(get("/api/settings").body()).at("buffer_ms") == 1000);
+    REQUIRE(get("/api/settings", false, http::verb::put, R"({"buffer_ms":null})").result_int() == 200);
+    REQUIRE_FALSE(YAML::LoadFile(path)["buffer_seconds"].IsDefined());
+}
+
+TEST_CASE_METHOD(Fixture, "Configuration failures log safe causes without exposing YAML or credentials") {
+    auto dir = std::filesystem::path(data) / "advanced";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "mqtt.yaml") << "password: private-password\nport: private-value\n";
+    auto read = get("/api/mqtt");
+    REQUIRE(read.result_int() == 503);
+    REQUIRE(read.body().find("private") == std::string::npos);
+    REQUIRE(logs->recent({"error", "config", "mqtt.yaml: Invalid YAML at line 2"}).size() == 1);
+    std::filesystem::create_directory(dir / "config.yaml");
+    auto write = get("/api/settings", false, http::verb::put, R"({"buffer_ms":500})");
+    REQUIRE(write.result_int() == 503);
+    REQUIRE(write.body() == read.body());
+    REQUIRE(logs->recent({"error", "config", "Cannot update config.yaml: Not a regular file"}).size() == 1);
+    std::filesystem::remove_all(dir);
+    std::ofstream(dir) << "not a directory";
+    REQUIRE(get("/api/mqtt", false, http::verb::put, R"({"password":"private-input"})").result_int() == 503);
+    REQUIRE(logs->recent({"error", "config", std::make_error_code(std::errc::not_a_directory).message()}).size() == 1);
+    REQUIRE(logs->recent({"", "", "private"}).empty());
+}
+
+TEST_CASE_METHOD(Fixture, "MQTT password survives masked and omitted updates") {
+    auto status = [&] { return json::parse(get("/api/mqtt/status").body()).at("status"); };
+    auto put = [&](json body) { return get("/api/mqtt", false, http::verb::put, body.dump()); };
+    REQUIRE(status() == "disabled");
+    REQUIRE(put({{"enabled", true}}).result_int() == 400);
+    REQUIRE(put({{"port", 0}}).result_int() == 400);
+    auto result = put({{"host", "broker"}, {"enabled", true}, {"username", "alice"},
+                       {"password", "secret word"}, {"port", 8883}, {"use_tls", true},
+                       {"discovery_prefix", "ha"}, {"base_topic", "audio"}});
+    REQUIRE(result.result_int() == 200);
+    REQUIRE(result.body().find("secret word") == std::string::npos);
+    auto saved = json::parse(get("/api/mqtt").body());
+    REQUIRE_FALSE(saved.contains("password"));
+    REQUIRE(saved["password_set"] == true);
+    REQUIRE(saved["base_topic"] == "audio");
+    REQUIRE(status() == "configured-pending");
+    REQUIRE(put(saved).result_int() == 200);
+    REQUIRE(put({{"password", "********"}, {"port", 1883}}).result_int() == 200);
+    auto path = std::filesystem::path(data) / "advanced/mqtt.yaml";
+    REQUIRE(YAML::LoadFile(path)["password"].as<std::string>() == "secret word");
+    REQUIRE((std::filesystem::status(path).permissions() & std::filesystem::perms::others_read)
+            == std::filesystem::perms::none);
+}
+
+TEST_CASE_METHOD(Fixture, "Ten live diagnostic phases export only safe configuration and stats") {
+    namespace fs = std::filesystem;
+    auto root = fs::path(data);
+    fs::create_directories(root / "state");
+    fs::create_directories(root / "advanced");
+    for (auto file : {"noise.key", "pairings.json", "lockout.json"})
+        std::ofstream(root / "state" / file) << "name: private-state";
+    fs::create_symlink(root / "state/noise.key", root / "advanced/line-ins.yaml");
+    std::ofstream(root / "advanced/mqtt.yaml") <<
+        "host: 10.2.3.4\npassword: &credential private-password\nbase_topic: *credential\n";
+    REQUIRE(get("/api/mqtt").result_int() == 503);
+    std::ofstream(root / "advanced/players.yaml") <<
+        "- name: Kitchen\n  server: http://alice:private@10.2.3.4\n  pending_pin: 012345\n"
+        "  pairing_token: private-token\n  psk: private-psk\n  code: 012345\n";
+    auto stream = get("/api/diagnostics/stream");
+    REQUIRE(stream[http::field::content_type] == "text/event-stream");
+    std::istringstream events(stream.body());
+    auto event = [&](std::string name) {
+        std::string line;
+        std::getline(events, line);
+        REQUIRE(line == "event: " + name);
+        std::getline(events, line);
+        REQUIRE(line.starts_with("data: "));
+        auto payload = json::parse(line.substr(6));
+        std::getline(events, line);
+        REQUIRE(line.empty());
+        return payload;
+    };
+    for (int i = 1; i <= 10; ++i) REQUIRE(event("progress")["phase"] == i);
+    auto id = event("complete").at("id").get<std::string>();
+    fs::remove(root / "advanced/players.yaml");
+    REQUIRE(get("/api/diagnostics/stream").result_int() == 200);
+    auto download = get("/api/diagnostics/download?id=" + id);
+    REQUIRE(download[http::field::content_disposition].starts_with("attachment"));
+    auto report = json::parse(download.body());
+    REQUIRE(report["configs"]["players.yaml"][0]["name"] == "Kitchen");
+    REQUIRE(report["configs"]["mqtt.yaml"]["host"] == "[IPv4]");
+    REQUIRE_FALSE(report["configs"].contains("line-ins.yaml"));
+    REQUIRE(report["pulse"]["available"] == true);
+    for (auto value : {"private", "alice", "012345", "10.2.3.4", "pairings.json", "lockout.json"})
+        REQUIRE(download.body().find(value) == std::string::npos);
+    REQUIRE_FALSE(json::parse(get("/api/diagnostics/download").body())["configs"].contains("players.yaml"));
+}
 
 TEST_CASE("Invalid startup files block promotion and writes without replacing saved players") {
     namespace fs = std::filesystem;

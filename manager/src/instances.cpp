@@ -1,5 +1,6 @@
 #include "instances.h"
 #include "atomic_yaml.h"
+#include "settings.h"
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
 #include <charconv>
@@ -93,15 +94,18 @@ static T setting(const YAML::Node& node, const char* key, T fallback) {
     return node[key] ? node[key].as<T>() : fallback;
 }
 
-Instances InstanceStore::load() {
-    read_basic();
-    auto config = YAML::LoadFile(paths.config());
+void InstanceStore::read_settings(const YAML::Node& config) {
     base_player_port = setting<uint16_t>(config, "base_player_port", 8928);
     base_source_port = setting<uint16_t>(config, "base_source_port", 8950);
     reset_sinks = setting(config, "reset_sinks", true);
-    buffer_seconds = setting(config, "buffer_seconds", 30u);
+    buffer_ms = read_buffer_ms(config);
     if (base_player_port < 1024 || base_source_port < 1024)
         throw std::invalid_argument("Invalid port range");
+}
+
+Instances InstanceStore::load() {
+    read_basic();
+    read_settings(YAML::LoadFile(paths.config()));
     Instances items;
     std::set<std::string> identities;
     for (bool source : {false, true}) try {
@@ -129,6 +133,7 @@ Instances InstanceStore::load() {
                 throw std::invalid_argument("Invalid instance identity");
             p.device = node[source ? "source" : "device"].as<std::string>("");
             p.format = node["format"].as<std::string>("");
+            if (!source) p.buffer_ms = read_buffer_ms(node);
             if (node["server"]) p.server = node["server"].as<std::string>();
             p.port = setting<uint16_t>(node, "port", 0);
             p.pairing_port = setting<uint16_t>(node, "pairing_port", 0);
@@ -163,6 +168,7 @@ void InstanceStore::save(const Instances& items, bool source) const {
         if (p.server) node["server"] = *p.server;
         node[source ? "source" : "device"] = p.device;
         if (!source) {
+            if (p.buffer_ms) node["buffer_ms"] = *p.buffer_ms;
             node["format"] = p.format;
             node["auto_resume"] = p.auto_resume;
             node["paired"] = p.paired;
@@ -184,6 +190,16 @@ void InstanceStore::read_basic() {
     for (std::string line; std::getline(input, line);) {
         auto sep = line.find(" = ");
         if (sep != line.npos) basic_[line.substr(0, sep)] = line.substr(sep + 3);
+    }
+    basic_buffer_ms_.reset();
+    if (auto buffer = basic_.extract("buffer-ms"); !buffer.empty()) {
+        auto& text = buffer.mapped();
+        int ms{};
+        auto end = text.data() + text.size();
+        auto parsed = std::from_chars(text.data(), end, ms);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || ms < 10 || ms > 2000)
+            throw std::invalid_argument("Invalid Basic buffer-ms");
+        basic_buffer_ms_ = ms;
     }
     // The launcher omits this option when pairing is disabled or the HAOS
     // bridge is absent. Keep the address, including brackets for IPv6.
@@ -215,16 +231,21 @@ Instance InstanceStore::basic_player() const {
 void InstanceStore::promote() {
     if (AtomicYaml::advanced(paths.config()))
         throw std::runtime_error("Advanced mode is already configured");
+    YAML::Node config;
+    if (fs::exists(paths.config())) {
+        config = YAML::LoadFile(paths.config());
+        read_settings(config);
+    }
     read_basic();
     Instances items{{"basic", basic_player()}};
     allocate(items);
     save(items, false);
-    YAML::Node config;
     config["advanced_mode"] = true;
     config["base_player_port"] = base_player_port;
     config["base_source_port"] = base_source_port;
     config["reset_sinks"] = reset_sinks;
-    config["buffer_seconds"] = buffer_seconds;
+    config.remove("buffer_seconds");
+    if (buffer_ms) config["buffer_ms"] = *buffer_ms;
     AtomicYaml::write(paths.config(), config);
 }
 
@@ -268,6 +289,12 @@ void InstanceStore::prepare(const Instance& p) const {
     fs::create_directories(socket(p).parent_path());
 }
 
+std::optional<int> InstanceStore::effective_buffer(const Instance& p) const {
+    if (p.buffer_ms) return p.buffer_ms;
+    if (buffer_ms) return buffer_ms;
+    return p.legacy ? basic_buffer_ms_ : std::nullopt;
+}
+
 ManagedProcessSpec InstanceStore::render(const Instance& p, const std::string& sink) const {
     auto spec = paths.basic;
     spec.id = p.id;
@@ -290,6 +317,7 @@ ManagedProcessSpec InstanceStore::render(const Instance& p, const std::string& s
     if (p.source) {
         spec.args.insert(spec.args.end(), {"-o", "null", "--input", "pulse:" + p.device});
     } else {
+        if (auto ms = effective_buffer(p)) options["buffer-ms"] = std::to_string(*ms);
         if (!sink.empty()) options["output"] = "pulse:" + sink;
         else if (!options.contains("output")) options["output"] = "pulse";
         if (!p.format.empty()) {

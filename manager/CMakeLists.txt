@@ -26,7 +26,7 @@ add_library(manager STATIC src/config_paths.cpp src/atomic_yaml.cpp src/log_stor
     src/process_supervisor.cpp src/audio_backend.cpp src/audio_pulse.cpp
     src/alsa_capabilities.cpp src/device_store.cpp src/audio_api.cpp
     src/custom_sinks.cpp src/default_pa_parser.cpp src/instances.cpp src/advanced.cpp
-    src/trigger_events.cpp)
+    src/trigger_events.cpp src/settings.cpp src/diagnostics.cpp)
 target_include_directories(manager PUBLIC src PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_definitions(manager PRIVATE MANAGER_VERSION="${PROJECT_VERSION}")
 target_link_libraries(manager PUBLIC Boost::headers Threads::Threads

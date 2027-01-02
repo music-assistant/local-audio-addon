@@ -4,12 +4,13 @@ import { Activity, ArrowRight, Cpu, Speaker, Volume2, ChartNoAxesColumn } from '
 import { useManager } from '../composables/useManagerStream'
 import { useHardware } from '../composables/useHardware'
 import PlayerHeader from '../components/PlayerHeader.vue'
+import PlayerStats from '../components/PlayerStats.vue'
 import Card from '../components/ui/Card.vue'
 import Dialog from '../components/ui/Dialog.vue'
 import Button from '../components/ui/Button.vue'
 import Slider from '../components/ui/Slider.vue'
 
-const { players, previews, status } = useManager()
+const { players, previews } = useManager()
 const { devices, loading, error, refresh } = useHardware()
 onUnmounted(() => previews.value.clear())
 </script>
@@ -51,7 +52,7 @@ onUnmounted(() => previews.value.clear())
       </div>
       <Dialog :title="`${player.name} / Stats for Nerds`">
         <template #trigger><Button variant="outline"><ChartNoAxesColumn />Stats for Nerds</Button></template>
-        <pre>{{ JSON.stringify(status?.players.find(p => p.id === player.id), null, 2) }}</pre>
+        <PlayerStats :id="player.id" />
       </Dialog>
     </Card>
     <p v-if="!players.length" class="empty">No players configured.</p>

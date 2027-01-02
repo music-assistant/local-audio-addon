@@ -34,6 +34,7 @@ public:
     using Phase = std::function<void(std::string)>;
     void apply_saved_settings(Phase phase = {}, bool reset = false);
     Inventory inventory();
+    AudioSnapshot snapshot() { return backend_->snapshot(); }
     AudioResponse request(std::string_view method, std::string_view path, std::string_view body);
 };
 }

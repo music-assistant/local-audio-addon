@@ -18,11 +18,18 @@ export function useLogs() {
   let socket: WebSocket
   let retry: ReturnType<typeof setTimeout>
   let stopped = false
+  let clearHistory: () => void
 
   function connect() {
     let history: LogEntry[] | undefined
     let stream: LogEntry[] | undefined
     let closed = false
+    let cleared = false
+    clearHistory = () => {
+      cleared = true
+      history = undefined
+      entries.value = stream = []
+    }
     function publish() {
       if (closed || stopped) return
       if (history && stream) {
@@ -40,6 +47,7 @@ export function useLogs() {
       }, 3000)
     }
     request<LogEntry[]>('logs').then(data => {
+      if (cleared) return
       history = data
       publish()
     }).catch(e => { if (!closed) error.value = String(e) })
@@ -53,6 +61,7 @@ export function useLogs() {
     socket.onmessage = ({ data }) => {
       const message = JSON.parse(data)
       if (Array.isArray(message)) {
+        if (cleared) return
         stream = message
       } else {
         stream = [...(stream ?? []), message].slice(-2000)
@@ -67,5 +76,9 @@ export function useLogs() {
     clearTimeout(retry)
     socket?.close()
   })
-  return { entries, error }
+  async function clear() {
+    await request('logs', undefined, 'DELETE')
+    clearHistory()
+  }
+  return { entries, error, clear }
 }

@@ -1,5 +1,6 @@
 #include "advanced.h"
 #include "atomic_yaml.h"
+#include "settings.h"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -239,6 +240,8 @@ json Advanced::players(bool sources) const {
         item["identity_guid"] = p.identity_guid;
         item[sources ? "source" : "device"] = p.device;
         if (!sources) {
+            auto ms = store_.effective_buffer(p);
+            item["buffer_ms"] = ms ? json(*ms) : json(nullptr);
             item["format"] = p.format;
             if (!p.device.empty() && !p.format.empty()) item["effective_format"] = pulse_format(p.format);
             item["auto_resume"] = p.auto_resume;
@@ -286,6 +289,37 @@ awaitable<void> Advanced::change_mode(bool promote, bool archive) {
 }
 
 awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, const json& body) {
+    if (path == "/api/settings" || path == "/api/mqtt" || path == "/api/mqtt/status") {
+        if (method != "PUT" || path == "/api/mqtt/status") co_return AudioResponse{405};
+        auto result = co_await asio::co_spawn(worker_,
+            settings_request(*logs_, store_.paths.config(), path, body), use_awaitable);
+        if (path == "/api/settings" && result.status == 200) {
+            store_.reset_sinks = result.body.at("reset_sinks");
+            store_.base_player_port = result.body.at("base_player_port");
+            store_.base_source_port = result.body.at("base_source_port");
+            auto& value = result.body.at("buffer_ms");
+            std::optional<int> next;
+            if (!value.is_null()) next = value.get<int>();
+            if (next != store_.buffer_ms) {
+                std::map<std::string, std::optional<int>> previous;
+                for (auto& [id, p] : items_)
+                    if (!p.source && supervisor_.managed(id)) previous[id] = store_.effective_buffer(p);
+                store_.buffer_ms = next;
+                for (auto& [id, before] : previous) {
+                    auto& p = items_.at(id);
+                    if (before == store_.effective_buffer(p)) continue;
+                    try {
+                        co_await supervisor_.stop(id);
+                        launch(p);
+                    } catch (const std::exception&) {
+                        failure(std::current_exception(), id);
+                        result.status = 503;
+                    }
+                }
+            }
+        }
+        co_return result;
+    }
     if (path.starts_with("/api/mode/")) {
         if (method != "POST") co_return AudioResponse{405};
         if (path == "/api/mode/promote") {
@@ -308,6 +342,7 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
             debounce_.cancel();
             co_await asio::co_spawn(worker_, change_mode(false, archive), use_awaitable);
             active_ = false;
+            store_ = InstanceStore(store_.paths);
             items_.clear();
             phases_ = {"configuration", "listening"};
             if (!store_.paths.basic_conf.empty()) supervisor_.start(store_.paths.basic);
@@ -374,6 +409,13 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
                 else if (key == "server" && action.empty()) {
                     if (value.is_null()) p.server.reset();
                     else p.server = text(value);
+                } else if (key == "buffer_ms" && !source) {
+                    if (value.is_null()) p.buffer_ms.reset();
+                    else {
+                        int ms = number(value, 2000);
+                        if (ms < 10) co_return AudioResponse{400};
+                        p.buffer_ms = ms;
+                    }
                 } else if (key == "device" && !source) {
                     p.device = text(value);
                     p.format.clear();
@@ -444,6 +486,9 @@ awaitable<AudioResponse> Advanced::request(std::string method, std::string path,
         release();
         co_return result;
     }
+    if (path == "/api/settings" || path == "/api/mqtt" || path == "/api/mqtt/status")
+        co_return co_await asio::co_spawn(worker_,
+            settings_request(*logs_, store_.paths.config(), path), use_awaitable);
     if (path == "/api/players") co_return AudioResponse{200, players()};
     if (path == "/api/players/formats" || path == "/api/line-ins/devices") {
         auto current = co_await asio::co_spawn(worker_, inventory(false), use_awaitable);

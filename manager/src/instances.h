@@ -3,6 +3,8 @@
 #include "config_paths.h"
 #include <set>
 
+namespace YAML { class Node; }
+
 namespace manager {
 using Formats = std::vector<std::string>;
 Formats format_catalog(Capabilities caps, bool remap);
@@ -17,6 +19,7 @@ struct Instance {
     std::optional<std::chrono::steady_clock::time_point> ready_at;
     std::string hook_start, hook_stop;
     std::optional<std::string> server;
+    std::optional<int> buffer_ms;
 };
 using Instances = std::map<std::string, Instance>;
 
@@ -25,7 +28,8 @@ struct InstanceStore {
     ConfigPaths paths;
     uint16_t base_player_port = 8928, base_source_port = 8950;
     bool reset_sinks = true;
-    unsigned buffer_seconds = 30;
+    std::optional<int> buffer_ms;
+    std::optional<int> effective_buffer(const Instance&) const;
     Instances load();
     void save(const Instances& items, bool source) const;
     void promote();
@@ -37,9 +41,11 @@ struct InstanceStore {
     void prepare(const Instance& item) const;
     ManagedProcessSpec render(const Instance& item, const std::string& sink) const;
 private:
+    void read_settings(const YAML::Node&);
     void read_basic();
     Instance basic_player() const;
     Properties basic_;
+    std::optional<int> basic_buffer_ms_;
     std::string pairing_address_;
     uint16_t pairing_port_{};
 };

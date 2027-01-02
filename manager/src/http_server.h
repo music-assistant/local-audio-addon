@@ -39,6 +39,7 @@ private:
     boost::asio::thread_pool audio_worker_{1};
     std::optional<AudioApi> audio_;
     Advanced advanced_;
+    std::deque<std::pair<std::string, std::string>> exports_;
     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };
 }

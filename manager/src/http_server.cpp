@@ -1,4 +1,5 @@
 #include "http_server.h"
+#include "diagnostics.h"
 #include "embedded_assets.h"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/beast/core.hpp>
@@ -255,7 +256,11 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
         bool mutation = method == http::verb::put || method == http::verb::post ||
                         method == http::verb::delete_ || method == http::verb::patch;
         if (forbidden || (mutation && !config_.ingress_only)) response.result(http::status::forbidden);
-        else if (path.starts_with("/api/mode/") || path == "/api/players" ||
+        else if (path == "/api/logs" && method == http::verb::delete_) {
+            logs_->clear();
+            response.body() = "{}";
+        } else if (path == "/api/settings" || path == "/api/mqtt" || path == "/api/mqtt/status" ||
+                 path.starts_with("/api/mode/") || path == "/api/players" ||
                  path.starts_with("/api/players/") || path == "/api/line-ins" ||
                  path.starts_with("/api/line-ins/")) {
             try {
@@ -289,7 +294,55 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
             response.body() = R"({"status":"ok"})";
         else if (path == "/api/status") response.body() = status().dump();
         else if (path == "/api/startup") response.body() = advanced_.startup().dump();
-        else if (path == "/api/logs") {
+        else if (path == "/api/logs/download") {
+            response.set(http::field::content_type, "text/plain; charset=utf-8");
+            response.set(http::field::content_disposition, "attachment; filename=\"manager.log\"");
+            response.set(http::field::cache_control, "no-store");
+            response.body() = co_await asio::co_spawn(audio_worker_, download_logs(logs_), use_awaitable);
+        } else if (path == "/api/diagnostics/stream" || path == "/api/diagnostics/download") {
+            const bool events = path.ends_with("/stream");
+            response.set(http::field::cache_control, "no-store");
+            if (events) {
+                response.set(http::field::content_type, "text/event-stream");
+                response.set("X-Accel-Buffering", "no");
+                response.chunked(true);
+                http::response_serializer<http::string_body> header(response);
+                co_await http::async_write_header(stream, header, use_awaitable);
+            } else response.set(http::field::content_disposition, "attachment; filename=\"diagnostics.json\"");
+            if (!events && split != target.npos) {
+                response.result(http::status::not_found);
+                for (auto& [id, body] : exports_) {
+                    if (target.substr(split + 1) != "id=" + id) continue;
+                    response.result(http::status::ok);
+                    response.body() = body;
+                    break;
+                }
+            } else {
+                Diagnostics report{players(), (std::chrono::steady_clock::now() - started_) / 1s, {}, {}};
+                std::string body;
+                for (size_t phase = 1; phase <= Diagnostics::phases.size(); ++phase) {
+                    body = co_await asio::co_spawn(audio_worker_,
+                        report.collect(phase, config_, audio_), use_awaitable);
+                    if (events) {
+                        json progress = {{"phase", phase}, {"name", Diagnostics::phases[phase - 1]}};
+                        auto frame = "event: progress\ndata: " + progress.dump() + "\n\n";
+                        co_await asio::async_write(stream, http::make_chunk(asio::buffer(frame)), use_awaitable);
+                    }
+                }
+                if (events) {
+                    // Keep concurrent dialogs independent without accumulating unbounded snapshots.
+                    if (exports_.size() == 4) exports_.pop_front();
+                    exports_.emplace_back(new_guid(), std::move(body));
+                    json done = {{"id", exports_.back().first}};
+                    auto frame = "event: complete\ndata: " + done.dump() + "\n\n";
+                    co_await asio::async_write(stream, http::make_chunk(asio::buffer(frame)), use_awaitable);
+                    co_await asio::async_write(stream, http::make_chunk_last(), use_awaitable);
+                    if (!response.keep_alive()) co_return;
+                    continue;
+                }
+                response.body() = std::move(body);
+            }
+        } else if (path == "/api/logs") {
             try {
                 auto query = split == target.npos ? std::string_view{} : target.substr(split + 1);
                 response.body() = json(logs_->recent(parse_query(query)))

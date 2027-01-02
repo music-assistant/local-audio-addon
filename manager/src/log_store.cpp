@@ -56,6 +56,11 @@ std::vector<LogEntry> LogStore::recent(const LogFilter& filter) const {
     return result;
 }
 
+void LogStore::clear() {
+    std::lock_guard lock(mutex_);
+    entries_.clear();
+}
+
 size_t LogStore::subscribe(Callback callback) {
     std::lock_guard lock(mutex_);
     subscribers_[++next_id_] = std::move(callback);
