@@ -23,6 +23,11 @@ std::chrono::seconds CrashBackoff::next(std::chrono::steady_clock::duration upti
     return wait;
 }
 
+void WatchBackoff::failed(Clock::time_point now, bool rejected) {
+    retry_ = rejected ? Clock::time_point::max() : now + delay_;
+    delay_ = std::min(60s, delay_ * 2);
+}
+
 struct ProcessSupervisor::Child : std::enable_shared_from_this<Child> {
     ManagedProcessSpec spec;
     Pipe out, err;
@@ -37,8 +42,7 @@ struct ProcessSupervisor::Child : std::enable_shared_from_this<Child> {
     unsigned pipes{};
     bool querying{};
     asio::cancellation_signal cancel;
-    std::chrono::steady_clock::time_point retry_watch{};
-    std::chrono::seconds watch_delay{1};
+    WatchBackoff watch;
 
     void cancel_status() {
         poll.cancel();
@@ -183,8 +187,7 @@ void ProcessSupervisor::spawn(Child& child) {
     child.pid = pid;
     child.started = std::chrono::steady_clock::now();
     child.querying = false;
-    child.retry_watch = {};
-    child.watch_delay = 1s;
+    child.watch = {};
     child.pipes = 2;
     child.status = {};
     const auto& source = child.spec.restart_policy == RestartPolicy::ExponentialBackoff
@@ -295,7 +298,7 @@ void ProcessSupervisor::poll(Child& child, std::chrono::milliseconds delay) {
             return ptr->pid == pid && !stopping_ && !ptr->removing;
         };
         auto slot = child.cancel.slot();
-        if (std::chrono::steady_clock::now() >= child.retry_watch) {
+        if (child.watch.ready(WatchBackoff::Clock::now())) {
             auto update = [active, ptr](PlayerStatusKv status) {
                 if (active()) ptr->publish(std::move(status));
             };
@@ -303,14 +306,13 @@ void ProcessSupervisor::poll(Child& child, std::chrono::milliseconds delay) {
                 asio::bind_cancellation_slot(slot, [this, active, ptr](std::exception_ptr error) {
                     if (!active()) return;
                     ptr->querying = false;
-                    ptr->retry_watch = std::chrono::steady_clock::now() + ptr->watch_delay;
-                    ptr->watch_delay = std::min(60s, ptr->watch_delay * 2);
+                    bool rejected = false;
                     try {
                         if (error) std::rethrow_exception(error);
                     } catch (const ControlError& e) {
-                        if (e.kind == ControlError::rejected)
-                            ptr->retry_watch = std::chrono::steady_clock::time_point::max();
+                        rejected = e.kind == ControlError::rejected;
                     }
+                    ptr->watch.failed(WatchBackoff::Clock::now(), rejected);
                     poll(*ptr, 0ms);
                 }));
             return;

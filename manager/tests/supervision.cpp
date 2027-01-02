@@ -85,13 +85,26 @@ TEST_CASE("Control socket reads a complete reply and bounds stalled requests") {
     }
 }
 
+TEST_CASE("Watch retries back off to one minute and stop after rejection") {
+    WatchBackoff watch;
+    auto now = WatchBackoff::Clock::time_point{};
+    REQUIRE(watch.ready(now));
+    for (auto wait : {1s, 2s, 4s, 8s, 16s, 32s, 60s, 60s}) {
+        watch.failed(now, false);
+        now += wait;
+        REQUIRE_FALSE(watch.ready(now - 1ms));
+        REQUIRE(watch.ready(now));
+    }
+    watch.failed(now, true);
+    REQUIRE_FALSE(watch.ready(now + 24h));
+}
+
 TEST_CASE("Supervisor watches changes and falls back to status-kv without overlapping requests") {
     asio::io_context io;
     auto path = "/tmp/manager-watch-" + std::to_string(getpid()) + ".sock";
     Local::acceptor listener(io, Local::endpoint(path));
-    listener.non_blocking(true);
     bool done = false;
-    ProcessSupervisor supervisor(io, std::make_shared<LogStore>(), [&](int) { done = true; });
+    ProcessSupervisor supervisor(io, std::make_shared<LogStore>(), [&](int) { done = true; io.stop(); });
     ManagedProcessSpec spec;
     spec.id = "basic";
     spec.executable = "/bin/sleep";
@@ -100,16 +113,33 @@ TEST_CASE("Supervisor watches changes and falls back to status-kv without overla
     std::vector<std::string> states;
     spec.on_status = [&](const PlayerStatusKv& status) { states.push_back(status.state); };
     supervisor.start(spec);
-    auto accept = [&](std::string command) {
-        auto socket = listener.accept();
-        socket.non_blocking(true);
+    auto accept = [&](std::string command, std::chrono::milliseconds timeout = 500ms) {
+        auto deadline = std::chrono::steady_clock::now() + timeout;
+        Local::socket socket(io);
+        auto connected = listener.async_accept(socket, asio::use_future);
+        while (connected.wait_for(0ms) != std::future_status::ready)
+            REQUIRE(io.run_one_until(deadline) == 1);
+        connected.get();
         std::string request;
-        asio::read_until(socket, asio::dynamic_buffer(request), '\n');
+        auto read = asio::async_read_until(socket, asio::dynamic_buffer(request), '\n', asio::use_future);
+        while (read.wait_for(0ms) != std::future_status::ready)
+            REQUIRE(io.run_one_until(deadline) == 1);
+        read.get();
         REQUIRE(request == command + "\n");
+        socket.non_blocking(true);
         return socket;
     };
-    io.run_for(200ms);
     auto peer = accept("watch");
+    auto poll = [&](std::chrono::milliseconds timeout = 500ms) {
+        auto socket = accept("status-kv", timeout);
+        asio::write(socket, asio::buffer(std::string("ok\nconnected=1\nstate=playing\n")));
+        socket.close();
+        auto previous = states.size();
+        io.run_for(20ms);
+        REQUIRE(states.size() == previous + 1);
+        REQUIRE(states.back() == "playing");
+        REQUIRE(supervisor.playing("basic"));
+    };
     SECTION("fragmented and batched snapshots update callbacks and UI without polling") {
         asio::write(peer, asio::buffer(std::string("ok\nconnected=1\nstate=paused\n")));
         io.run_for(20ms);
@@ -122,6 +152,7 @@ TEST_CASE("Supervisor watches changes and falls back to status-kv without overla
         supervisor.status_client(true);
         io.run_for(1100ms);
         boost::system::error_code ec;
+        listener.non_blocking(true);
         listener.accept(ec);
         REQUIRE(ec == asio::error::would_block);
         auto stopped = asio::co_spawn(io, supervisor.stop("basic"), asio::use_future);
@@ -141,25 +172,30 @@ TEST_CASE("Supervisor watches changes and falls back to status-kv without overla
         REQUIRE(ec == asio::error::eof);
         REQUIRE(states.empty());
     }
-    SECTION("unsupported or interrupted watches fall back immediately") {
-        SECTION("rejected") {
-            asio::write(peer, asio::buffer(std::string("error usage: unknown command\n")));
-        }
-        SECTION("legacy empty reply") {
-            asio::write(peer, asio::buffer(std::string("ok\n")));
-        }
-        SECTION("closed after initial status") {
-            asio::write(peer, asio::buffer(std::string("ok\nstate=paused\n\n")));
-        }
+    SECTION("a stalled initial snapshot times out and falls back to polling") {
+        asio::write(peer, asio::buffer(std::string("ok\nstate=paused\n")));
+        poll(2500ms);
+        REQUIRE(states.size() == 1);
+    }
+    SECTION("explicit rejection keeps polling past the first retry deadline") {
+        asio::write(peer, asio::buffer(std::string("error usage: unknown command\n")));
         peer.close();
-        io.run_for(50ms);
-        auto poll = accept("status-kv");
-        asio::write(poll, asio::buffer(std::string("ok\nconnected=1\nstate=playing\n")));
-        poll.close();
-        io.run_for(50ms);
-        REQUIRE_FALSE(states.empty());
-        REQUIRE(states.back() == "playing");
-        REQUIRE(supervisor.playing("basic"));
+        poll();
+        poll(1500ms);
+    }
+    SECTION("legacy empty reply") {
+        asio::write(peer, asio::buffer(std::string("ok\n")));
+        peer.close();
+        poll();
+    }
+    SECTION("a second transient failure delays watch beyond the first retry interval") {
+        asio::write(peer, asio::buffer(std::string("ok\nstate=paused\n\n")));
+        peer.close();
+        poll();
+        auto retry = accept("watch", 1500ms);
+        retry.close();
+        poll();
+        poll(1500ms);
     }
     unlink(path.c_str());
     supervisor.stop_all();
