@@ -74,7 +74,7 @@ Sink convert(const pa_sink_info& info) {
 
 Source convert(const pa_source_info& info) {
     return {text(info.name), text(info.description),
-            info.monitor_of_sink != PA_INVALID_INDEX, properties(info.proplist)};
+            info.monitor_of_sink != PA_INVALID_INDEX, properties(info.proplist), info.index};
 }
 
 // Expose the Pulse lock to condition_variable_any for deadline-bounded waits.
@@ -391,7 +391,8 @@ private:
                 auto& self = *static_cast<PulseAudioBackend*>(data);
                 // Let the instance manager see removals even on a quick unplug/replug.
                 // It debounces the restart, not the transition to WaitingForDevice.
-                if ((event & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) == PA_SUBSCRIPTION_EVENT_SINK &&
+                auto facility = event & PA_SUBSCRIPTION_EVENT_FACILITY_MASK;
+                if ((facility == PA_SUBSCRIPTION_EVENT_SINK || facility == PA_SUBSCRIPTION_EVENT_SOURCE) &&
                     (event & PA_SUBSCRIPTION_EVENT_TYPE_MASK) != PA_SUBSCRIPTION_EVENT_CHANGE &&
                     self.changed_)
                     boost::asio::post(self.worker_, self.changed_);

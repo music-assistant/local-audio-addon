@@ -35,6 +35,7 @@ struct Source {
     std::string name, description;
     bool monitor{};
     Properties properties;
+    uint32_t index = UINT32_MAX;
 };
 struct AudioSnapshot {
     std::vector<Card> cards;

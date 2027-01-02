@@ -36,11 +36,17 @@ static const Sink* find_sink(const Inventory& devices, const std::string& device
     return nullptr;
 }
 
+static std::optional<uint32_t> source_index(const Inventory& devices, const Instance& p) {
+    auto& sources = devices.audio.sources;
+    auto it = std::ranges::find(sources, p.device, &Source::name);
+    if (it == sources.end()) return {};
+    return it->index;
+}
+
 static bool missing(const Inventory& devices, const Instance& p) {
     if (!devices.audio.available) return true;
     if (!p.source) return !p.device.empty() && !find_sink(devices, p.device);
-    return std::ranges::find(devices.audio.sources, p.device, &Source::name)
-        == devices.audio.sources.end();
+    return !source_index(devices, p);
 }
 
 static Formats catalog(const Inventory& devices, const Sink& sink) {
@@ -158,12 +164,17 @@ awaitable<void> Advanced::reconcile() {
     auto next = Clock::time_point::max();
     for (auto& [id, p] : items_) {
         if (!p.enabled) continue;
-        if (missing(devices_, p)) {
+        bool absent = missing(devices_, p);
+        // A quick replug can replace a source under the same name between snapshots.
+        bool replaced = p.source && !p.waiting && p.source_index != source_index(devices_, p);
+        if (absent || replaced) {
             if (!p.waiting) p.resume_pending = p.auto_resume && supervisor_.playing(id);
             p.ready_at.reset();
             p.waiting = true;
             co_await supervisor_.stop(id);
-        } else if (p.waiting) {
+            if (absent) continue;
+        }
+        if (p.waiting) {
             if (!p.ready_at) p.ready_at = Clock::now() + std::chrono::milliseconds(1500);
             if (*p.ready_at > Clock::now()) {
                 next = std::min(next, *p.ready_at);
@@ -184,6 +195,7 @@ void Advanced::launch(Instance& p) {
     p.ready_at.reset();
     p.waiting = p.enabled && missing(devices_, p);
     if (!p.enabled || p.waiting) return;
+    if (p.source) p.source_index = source_index(devices_, p);
     auto sink = p.source ? nullptr : find_sink(devices_, p.device);
     auto spec = store_.render(p, sink ? sink->name : "");
     spec.on_status = [this, id = p.id](const PlayerStatusKv& status) { this->status(id, status); };

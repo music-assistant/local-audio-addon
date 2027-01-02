@@ -171,6 +171,56 @@ TEST_CASE_METHOD(TempDir, "An offline boot holds default players and retries the
     worker.join();
 }
 
+TEST_CASE_METHOD(TempDir, "A fast line-in replug restarts a same-name source after debounce") {
+    using namespace std::chrono_literals;
+    struct Backend : MockAudioBackend {
+        std::atomic<uint32_t> index{10};
+        AudioSnapshot snapshot() override {
+            auto audio = MockAudioBackend::snapshot();
+            audio.sources.front().index = index.load();
+            return audio;
+        }
+    };
+    boost::asio::io_context io;
+    boost::asio::thread_pool worker(1);
+    auto logs = std::make_shared<LogStore>();
+    ProcessSupervisor supervisor(io, logs, [](int) {});
+    ConfigPaths paths{.data = path, .run = path / "run", .mock_hardware = true};
+    paths.basic.executable = path / "fake-player";
+    AtomicYaml::write_text(paths.basic.executable, "#!/bin/sh\nexec sleep 60\n", 0700);
+    AtomicYaml::write(paths.config(), YAML::Load("advanced_mode: true\nreset_sinks: false"));
+    InstanceStore store{paths};
+    store.save({}, false);
+    Instance input;
+    input.id = input.name = "turntable";
+    input.source = true;
+    input.device = "alsa_input.usb-LineIn";
+    input.identity_guid = new_guid();
+    store.save({{input.id, input}}, true);
+    auto backend = std::make_unique<Backend>();
+    auto& hardware = *backend;
+    std::optional<AudioApi> audio;
+    audio.emplace(paths.config(), std::move(backend), true, [] {}, logs);
+    Advanced manager(io, paths, supervisor, worker, audio, logs);
+    manager.start([] {});
+    io.run_for(200ms);
+    auto original = manager.players(true).front().at("pid").get<int>();
+    REQUIRE(original > 0);
+    manager.changed(true);
+    io.run_for(100ms);
+    REQUIRE(manager.players(true).front()["pid"] == original);
+    hardware.index = 11;
+    manager.changed(true);
+    io.run_for(200ms);
+    REQUIRE(manager.players(true).front()["state"] == "WaitingForDevice");
+    REQUIRE_FALSE(supervisor.managed(input.id));
+    io.run_for(1600ms);
+    auto restarted = manager.players(true).front();
+    REQUIRE(restarted["running"] == true);
+    REQUIRE(restarted["pid"] != original);
+    worker.join();
+}
+
 TEST_CASE("A busy optional HTTP port and an old advanced marker do not prevent playback") {
     using boost::asio::ip::tcp;
     boost::asio::io_context io;

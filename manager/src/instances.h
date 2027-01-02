@@ -13,6 +13,7 @@ struct Instance {
     uint16_t port{}, pairing_port{};
     bool source{}, legacy{}, enabled = true, auto_resume{}, paired{};
     bool waiting{}, resume_pending{};
+    std::optional<uint32_t> source_index;
     std::optional<std::chrono::steady_clock::time_point> ready_at;
     std::string hook_start, hook_stop;
     std::optional<std::string> server;
