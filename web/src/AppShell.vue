@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { DialogRoot, DialogPortal, DialogOverlay, DialogContent, DialogTitle, DialogClose, DialogTrigger } from 'reka-ui'
 import { Menu, Moon, Sun, PanelLeft, X } from '@lucide/vue'
 import Sidebar from './components/Sidebar.vue'
+import SetupWizard from './components/wizard/SetupWizard.vue'
 import Button from './components/ui/Button.vue'
 import Badge from './components/ui/Badge.vue'
 import BasicModeView from './views/BasicModeView.vue'
@@ -14,7 +15,7 @@ import { pages } from './lib/navigation'
 
 const manager = useManagerStream()
 provide(managerKey, manager)
-const { status, error } = manager
+const { status, error, wizardOpen } = manager
 const route = useRoute()
 const showBasic = computed(() => route.path === '/' && status.value?.mode === 'basic')
 const page = computed(() => pages.find(p => p.path === route.path) ?? pages[0])
@@ -25,6 +26,7 @@ const light = useTheme()
 
 <template>
   <div class="flex">
+    <SetupWizard v-if="wizardOpen" />
     <Sidebar v-if="!collapsed" class="sticky top-0 max-lg:hidden" />
     <div class="min-w-0 flex-1">
       <header class="row sticky top-0 z-10 h-[55px] gap-1 border-b border-subtle bg-card px-2 sm:gap-3 sm:px-5">

@@ -5,10 +5,9 @@ import { pages } from '../lib/navigation'
 import { memory, uptime } from '../lib/display'
 import Badge from './ui/Badge.vue'
 import Button from './ui/Button.vue'
-import Dialog from './ui/Dialog.vue'
 
 defineEmits<{ navigate: [] }>()
-const { status, connection, players } = useManager()
+const { status, connection, players, wizardOpen } = useManager()
 </script>
 
 <template>
@@ -27,12 +26,9 @@ const { status, connection, players } = useManager()
         </RouterLink>
       </div>
       <h3 class="caption mb-2 px-3">Tools</h3>
-      <Dialog title="Setup Wizard">
-        <template #trigger>
-          <Button variant="outline" class="w-full justify-start"><WandSparkles />Setup Wizard</Button>
-        </template>
-        Guided sound card setup is coming in the next milestone. Inspect your outputs in Sound Cards &amp; Splits.
-      </Dialog>
+      <Button variant="outline" class="w-full justify-start" @click="$emit('navigate'); wizardOpen = true">
+        <WandSparkles />Setup Wizard
+      </Button>
     </nav>
     <footer class="mt-auto pt-6">
       <div class="space-y-3 rounded-xl border border-subtle bg-strip p-3 text-xs">
