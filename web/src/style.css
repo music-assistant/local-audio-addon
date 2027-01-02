@@ -53,6 +53,7 @@
 }
 
 @layer components {
+  .field { @apply h-9 w-full min-w-0 rounded-md border bg-card px-2 disabled:opacity-50; }
   .caption { @apply text-xs font-semibold tracking-widest uppercase text-muted-foreground; }
   .notice { @apply rounded-xl bg-soft p-4 text-accent-text; }
   .empty { @apply p-5 text-center text-muted-foreground; }

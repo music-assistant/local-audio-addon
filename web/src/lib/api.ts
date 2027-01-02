@@ -30,6 +30,8 @@ export interface Status {
 
 export interface Device {
   key: string
+  hidden: boolean
+  bus_type: string
   description: string
   alias: string
   capabilities: { rates: number[], bit_depths: number[], channels: number, inferred: boolean }
@@ -38,9 +40,31 @@ export interface Device {
 
 export interface SoundCard {
   key: string
+  bus_type: string
+  boot_muted: string
+  muted: boolean
+  max_volume: number
   display_name: string
   active_profile: string
   profiles: { name: string, description: string, available: boolean }[]
+}
+
+export interface CustomSink {
+  name: string
+  description: string
+  type: 'remap' | 'combine'
+  loaded: boolean
+  volume: number
+  channel_map: string[]
+  master_sink?: string
+  master_channel_map?: string[]
+  remix?: boolean
+  slaves?: string[]
+}
+
+export interface SinkList {
+  sinks: CustomSink[]
+  available_pairs: Record<string, string[]>
 }
 
 export interface LogEntry {
@@ -63,19 +87,25 @@ export function socketUrl(channel: 'status' | 'logs') {
 
 export const readOnlyNotice = "Standalone installs are read-only. You can't make changes from this page."
 
-export async function request<T>(path: string, body?: object): Promise<T> {
-  const response = await fetch(apiUrl(path), body && {
-    method: 'POST',
+export class ApiError extends Error {
+  constructor(public status: number, message: string) { super(message) }
+}
+
+export async function request<T>(path: string, body?: object, method: 'POST' | 'PUT' | 'DELETE' = 'POST'): Promise<T> {
+  const response = await fetch(apiUrl(path), !body && method !== 'DELETE' ? undefined : {
+    method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
   if (!response.ok) {
     const messages: Record<number, string> = {
       403: readOnlyNotice,
-      409: 'A test tone is already playing. Try again shortly.',
+      409: path.endsWith('/test-tone') ? 'A test tone is already playing. Try again shortly.'
+        : path.startsWith('sinks/') ? 'Sink conflict. Promote to Advanced Mode if still in Basic Mode, or refresh and check routing.'
+        : 'Configuration conflict. Refresh and try again.',
       503: 'PulseAudio is unavailable. Check the audio service and try again.',
     }
-    throw new Error(messages[response.status] ?? `Manager request failed (${response.status}).`)
+    throw new ApiError(response.status, messages[response.status] ?? `Manager request failed (${response.status}).`)
   }
   return response.json()
 }

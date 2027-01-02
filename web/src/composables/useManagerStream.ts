@@ -8,6 +8,7 @@ export function useManagerStream() {
   const connection = ref<'Connected' | 'Reconnecting' | 'Disconnected'>('Disconnected')
   const error = ref('')
   const hardwareRevision = ref(0)
+  const wizardOpen = ref(false)
   const previews = ref(new Map<string, number>())
   const players = computed(() => (status.value?.players ?? []).map(player =>
     previews.value.has(player.id)
@@ -78,7 +79,7 @@ export function useManagerStream() {
     clearTimeout(retry)
     socket?.close()
   })
-  return { status, connection, error, hardwareRevision, players, previews }
+  return { status, connection, error, hardwareRevision, players, previews, wizardOpen }
 }
 
 export const managerKey: InjectionKey<ReturnType<typeof useManagerStream>> = Symbol('manager')

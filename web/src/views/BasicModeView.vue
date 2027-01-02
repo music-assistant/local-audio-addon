@@ -9,7 +9,7 @@ import Card from '../components/ui/Card.vue'
 import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
 
-const { status, players } = useManager()
+const { status, players, wizardOpen } = useManager()
 const basic = computed(() => players.value.find(p => p.id === 'basic') ?? players.value[0])
 const features = [
   { icon: GitFork, title: 'Split Multichannel Sound Cards', text: 'Route separate channel pairs to different rooms.' },
@@ -37,7 +37,7 @@ const features = [
     </Card>
   </div>
   <div class="row flex-wrap">
-    <Button disabled>Promote to Advanced</Button>
-    <span class="text-muted-foreground">Coming soon with multi-player setup.</span>
+    <Button @click="wizardOpen = true">Guided setup</Button>
+    <span class="text-muted-foreground">Test outputs or promote to Advanced Mode.</span>
   </div>
 </template>
