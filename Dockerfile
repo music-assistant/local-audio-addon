@@ -104,6 +104,7 @@ FROM ${BUILD_FROM} AS manager-build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential cmake libboost-dev libpulse-dev pkg-config \
+        libftdi1-dev libusb-1.0-0-dev libhidapi-dev libcurl4-openssl-dev \
         libyaml-cpp-dev nlohmann-json3-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY manager/ /manager/
@@ -168,6 +169,7 @@ RUN apt-get update \
         avahi-daemon \
         dbus \
         libasound2t64 \
+        libftdi1-2 libhidapi-hidraw0 libcurl4t64 ca-certificates \
         libavahi-compat-libdnssd1 \
         libpipewire-0.3-0t64 \
         libstdc++6 \

@@ -26,6 +26,14 @@ profile local_audio flags=(attach_disconnected,mediate_deleted) {
 
   file,
 
+  # Relay devices are opened by the manager, never by the player.
+  /dev/hidraw* rw,
+  /dev/ttyUSB* rw,
+  /dev/gpiochip* rw,
+  /dev/bus/usb/** rw,
+  /sys/class/** r,
+  /sys/devices/** r,
+
   # s6 supervises the three services and passes on a container stop. The stop
   # signal arrives from the unconfined container runtime, which the base
   # abstraction already permits receiving from.
