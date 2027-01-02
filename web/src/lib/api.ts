@@ -145,7 +145,7 @@ export function socketUrl(channel: 'status' | 'logs') {
   return url
 }
 
-export const readOnlyNotice = "Standalone installs are read-only. You can't make changes from this page."
+export const readOnlyNotice = 'This standalone instance is read-only. Set WEB_ADMIN_TOKEN in Compose and recreate the container to enable sign-in.'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }

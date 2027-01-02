@@ -51,7 +51,7 @@ it('preserves an Ingress prefix and selects the socket protocol', () => {
   expect(socketUrl('status').protocol).toBe('ws:')
 })
 
-it.each([[403, 'Standalone installs are read-only'], [503, 'PulseAudio']] as const)('explains HTTP %i', async (status, reason) => {
+it.each([[403, 'WEB_ADMIN_TOKEN'], [503, 'PulseAudio']] as const)('explains HTTP %i', async (status, reason) => {
   vi.mocked(fetch).mockResolvedValue(new Response(null, { status }))
   await expect(request('devices')).rejects.toThrow(reason)
 })
