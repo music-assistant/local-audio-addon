@@ -331,12 +331,8 @@ AudioResponse AudioApi::sinks(std::string_view method, std::string_view path, co
             after[name] = def;
             changed.insert(name);
         }
-        for (const auto& [name, def] : legacy->sinks) {
-            if (changed.contains(name)) continue;
-            for (const auto& dep : def.dependencies())
-                if (changed.contains(dep))
-                    return {400, {{"error", name + " depends on " + dep + "; import both together"}}};
-        }
+        if (auto conflict = legacy->import_conflict(changed); !conflict.empty())
+            return {400, {{"error", conflict}}};
     } else {
         path.remove_prefix(1);
         auto split = path.find('/');

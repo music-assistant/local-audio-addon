@@ -277,6 +277,31 @@ TEST_CASE_METHOD(Sinks, "Legacy import flags unsupported options without droppin
     REQUIRE_FALSE(fs::exists(dir / "custom-sinks.yaml"));
 }
 
+TEST_CASE_METHOD(Sinks, "Legacy imports protect references in non-importable entries") {
+    auto original = "load-module module-remap-sink sink_name=desk master=" + master +
+        " master_channel_map=rear-left\n";
+    SECTION("reversed combine channel map") {
+        original += "load-module module-combine-sink sink_name=all slaves=" + usb +
+                    ",desk channel_map=front-right,front-left\n";
+    }
+    SECTION("unsupported remap layout") {
+        original += "load-module module-remap-sink sink_name=left master=desk channel_map=front-left\n";
+    }
+    SECTION("other active module") {
+        original += "load-module module-loopback sink=desk\n";
+    }
+    SECTION("default output") {
+        original += "set-default-sink desk\n";
+    }
+    std::ofstream(legacy) << original;
+    auto result = post("import", {{"names", {"desk"}}});
+    REQUIRE(result.status == 400);
+    REQUIRE(result.body["error"].get<std::string>().find("desk") != std::string::npos);
+    REQUIRE(hardware.args.empty());
+    REQUIRE_FALSE(fs::exists(dir / "custom-sinks.yaml"));
+    REQUIRE(read_file(legacy) == original);
+}
+
 TEST_CASE_METHOD(Sinks, "Legacy imports cannot strand active combine or remap dependents") {
     auto original = "load-module module-remap-sink sink_name=desk master=" + master +
         " master_channel_map=rear-left\nload-module module-combine-sink sink_name=all slaves=desk," +

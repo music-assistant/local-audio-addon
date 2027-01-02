@@ -73,7 +73,7 @@ std::optional<CustomSink> parse_module(const std::string& module, std::string_vi
     sink.validate();
     if (fields.contains("channels") && fields["channels"] != std::to_string(sink.channels().size())) return {};
     if (fields.contains("channel_map") && split(fields["channel_map"]) != sink.channels()) return {};
-    // Keep unsupported entries in the dependency graph, but never re-create them lossily.
+    // Flag options we cannot reproduce rather than silently dropping them.
     for (auto key : {"sink_name", "sink_properties", "channels", "channel_map"}) fields.erase(key);
     if (sink.remap()) {
         for (auto key : {"master", "master_channel_map", "remix"}) fields.erase(key);
@@ -110,10 +110,37 @@ DefaultPa::DefaultPa(const std::filesystem::path& path) : path_(path), text_(con
             if (auto sink = parse_module(module, args, &option); sink && sinks.emplace(sink->name, *sink).second) {
                 if (!option.empty()) unsupported[sink->name] = option;
                 for (auto i = first; i < number; ++i) lines_[i] = sink->name;
+            } else {
+                // These lines stay active even when their channel layout or module is unsupported.
+                try {
+                    auto fields = parse_args(args);
+                    auto name = fields.contains("sink_name") ? fields.at("sink_name") : module;
+                    for (auto key : {"master", "slaves", "sink", "sink_master"})
+                        if (fields.contains(key))
+                            for (const auto& dep : split(fields.at(key))) retained_references_[dep] = name;
+                } catch (const std::invalid_argument&) {
+                    // Not a PulseAudio key=value argument list.
+                }
             }
+        } else if (verb == "set-default-sink" || verb == "set-sink-volume" || verb == "set-sink-mute" ||
+                   verb == "set-sink-port" || verb == "suspend-sink" || verb == "update-sink-proplist") {
+            retained_references_[module] = verb;
         }
         first = number;
     }
+}
+
+std::string DefaultPa::import_conflict(const std::set<std::string>& selected) const {
+    for (const auto& dep : selected)
+        if (auto it = retained_references_.find(dep); it != retained_references_.end())
+            return it->second + " still references " + dep + " in default.pa";
+    for (const auto& [name, def] : sinks) {
+        if (selected.contains(name)) continue;
+        for (const auto& dep : def.dependencies())
+            if (selected.contains(dep))
+                return name + " depends on " + dep + "; import both together";
+    }
+    return {};
 }
 
 bool DefaultPa::comment(const std::set<std::string>& selected) const try {

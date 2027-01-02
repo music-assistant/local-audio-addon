@@ -13,10 +13,12 @@ class DefaultPa {
     std::filesystem::path path_;
     std::string text_;
     std::map<size_t, std::string> lines_;
+    std::map<std::string, std::string> retained_references_;
 public:
     Definitions sinks;
     Properties unsupported;
     explicit DefaultPa(const std::filesystem::path& path);
+    std::string import_conflict(const std::set<std::string>& selected) const;
     bool comment(const std::set<std::string>& selected) const;
 };
 }
