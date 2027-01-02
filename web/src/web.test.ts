@@ -102,6 +102,63 @@ async function shellRouter() {
   return router
 }
 
+it('rejects invalid tokens, unlocks and signs out without accepting stale socket frames', async () => {
+  const locked = { auth_required: true, authenticated: false, read_only: true }
+  const unlocked = { ...locked, authenticated: true, read_only: false }
+  let auth = locked
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
+    const path = String(url).split('/api/')[1]
+    if (path === 'status') return Response.json({ ...status, ...auth })
+    if (path === 'auth/login') {
+      if (init?.body !== JSON.stringify({ token: 'test-token' }))
+        return Response.json({ error: 'invalid' }, { status: 401 })
+      auth = unlocked
+      return Response.json(auth)
+    }
+    if (path === 'auth/logout') {
+      auth = locked
+      return Response.json(auth)
+    }
+    if (path === 'auth/status') return Response.json(auth)
+    return Response.json(data[path])
+  })
+  const wrapper = mount(AppShell, { global: { plugins: [await shellRouter()] } })
+  await flushPromises()
+  expect(wrapper.get('[role=dialog]').text()).toContain('Unlock Local Audio')
+  expect(wrapper.find('header').exists()).toBe(false)
+  const input = wrapper.get('input[type=password]')
+  await input.setValue('wrong')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.get('[role=alert]').text()).toContain('Invalid admin token')
+  expect((input.element as HTMLInputElement).value).toBe('')
+  await input.setValue('test-token')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(fetch).toHaveBeenCalledWith(apiUrl('auth/login'), expect.objectContaining({ method: 'POST' }))
+  expect(sockets).toHaveLength(2)
+  sockets[0].sendFrame({ ...status, ...locked, players: [] })
+  await nextTick()
+  expect(wrapper.text()).toContain('Kitchen')
+  await wrapper.get('[aria-label="Sign out"]').trigger('click')
+  await flushPromises()
+  expect(fetch).toHaveBeenCalledWith(apiUrl('auth/logout'), expect.objectContaining({ method: 'POST' }))
+  expect(sockets).toHaveLength(3)
+  sockets[1].sendFrame({ ...status, ...unlocked, players: [player] })
+  await nextTick()
+  expect(wrapper.find('[role=dialog]').exists()).toBe(true)
+  expect(wrapper.text()).not.toContain('Kitchen')
+  auth = unlocked
+  window.dispatchEvent(new Event('focus'))
+  await flushPromises()
+  expect(wrapper.find('[aria-label="Sign out"]').exists()).toBe(true)
+  auth = locked
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 401 }))
+  await expect(request('settings', {}, 'PUT')).rejects.toMatchObject({ status: 401 })
+  await flushPromises()
+  expect(wrapper.find('[role=dialog]').exists()).toBe(true)
+})
+
 it('opens guided setup from the mobile sidebar and closes the navigation drawer', async () => {
   const router = await shellRouter()
   const wrapper = mount(AppShell, { attachTo: document.body, global: { plugins: [router] } })
@@ -122,6 +179,7 @@ it('selects Basic mode and persists theme changes across mounts', async () => {
   const wrapper = mount(AppShell, options)
   await flushPromises()
   const basic = wrapper.getComponent(BasicModeView)
+  expect(wrapper.find('[aria-label="Sign out"]').exists()).toBe(false)
   for (const text of ['Kitchen', 'Playing', 'USB DAC', '48 kHz', '8928', '1.0 MB']) {
     expect(basic.text()).toContain(text)
   }

@@ -30,14 +30,19 @@ export interface MqttStatus {
   error?: string
 }
 
-export interface Status {
+export interface AuthStatus {
+  read_only: boolean
+  auth_required: boolean
+  authenticated: boolean
+}
+
+export interface Status extends AuthStatus {
   mqtt?: MqttStatus
   mode: 'basic' | 'advanced'
   basic_player: Pick<Player, 'running' | 'connected'> | null
   players_count: number
   uptime_seconds: number
   rss_bytes: number
-  read_only: boolean
   triggers?: TriggerState<TriggerLiveChannel>
   triggers_ready?: boolean
   trigger_error?: string
@@ -153,6 +158,8 @@ export async function request<T>(path: string, body?: object, method: 'POST' | '
     body: JSON.stringify(body),
   })
   if (!response.ok) {
+    if (response.status === 401 && !path.startsWith('auth/'))
+      window.dispatchEvent(new Event('manager-unauthorized'))
     const detail = (await response.json().catch(() => null))?.error
     if (typeof detail === 'string' && detail.trim()) throw new ApiError(response.status, detail)
     const messages: Record<number, string> = {

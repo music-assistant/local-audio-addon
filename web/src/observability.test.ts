@@ -120,9 +120,14 @@ it('ignores pre-clear history and socket snapshots arriving late', async () => {
   expect(wrapper.get('pre').text()).toContain('No matching')
 })
 
+it.each([LogsView, SettingsView])('disables diagnostics in read-only mode', async component => {
+  await render(component, true)
+  if (component === LogsView) expect(button('Clear').disabled).toBe(true)
+  expect(button('Export diagnostics').disabled).toBe(true)
+})
+
 it('shows ten SSE phases, then downloads the matching redacted snapshot', async () => {
-  await render(LogsView, true)
-  expect(button('Clear').disabled).toBe(true)
+  await render(LogsView)
   await click('Export diagnostics')
   expect(source.url.href).toBe(apiUrl('diagnostics/stream').href)
   const dialog = document.querySelector('[role=dialog]')!
@@ -150,7 +155,7 @@ it('rejects early completion without offering an incomplete download', async () 
 })
 
 it('closes an incomplete diagnostics stream when leaving Settings', async () => {
-  const wrapper = await render(SettingsView, true)
+  const wrapper = await render(SettingsView)
   await click('Export diagnostics')
   wrapper.unmount()
   expect(source.close).toHaveBeenCalled()
