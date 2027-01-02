@@ -61,6 +61,8 @@ export function socketUrl(channel: 'status' | 'logs') {
   return url
 }
 
+export const readOnlyNotice = "Standalone installs are read-only. You can't make changes from this page."
+
 export async function request<T>(path: string, body?: object): Promise<T> {
   const response = await fetch(apiUrl(path), body && {
     method: 'POST',
@@ -69,7 +71,7 @@ export async function request<T>(path: string, body?: object): Promise<T> {
   })
   if (!response.ok) {
     const messages: Record<number, string> = {
-      403: 'Read-only access. Open Local Audio through Home Assistant Ingress.',
+      403: readOnlyNotice,
       409: 'A test tone is already playing. Try again shortly.',
       503: 'PulseAudio is unavailable. Check the audio service and try again.',
     }

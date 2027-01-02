@@ -9,12 +9,14 @@ import Badge from './components/ui/Badge.vue'
 import BasicModeView from './views/BasicModeView.vue'
 import { managerKey, useManagerStream } from './composables/useManagerStream'
 import { useTheme } from './composables/useTheme'
+import { readOnlyNotice } from './lib/api'
 import { pages } from './lib/navigation'
 
 const manager = useManagerStream()
 provide(managerKey, manager)
 const { status, error } = manager
 const route = useRoute()
+const showBasic = computed(() => route.path === '/' && status.value?.mode === 'basic')
 const page = computed(() => pages.find(p => p.path === route.path) ?? pages[0])
 const drawer = ref(false)
 const collapsed = ref(false)
@@ -51,8 +53,8 @@ const light = useTheme()
       </header>
       <main class="mx-auto max-w-6xl space-y-5 p-4 sm:p-7">
         <p v-if="error" role="alert" class="notice">{{ error }}</p>
-        <p v-else-if="status?.read_only" class="notice">Read-only access. Open Local Audio through Home Assistant Ingress to make changes.</p>
-        <BasicModeView v-if="route.path === '/' && status?.mode === 'basic'" />
+        <p v-else-if="status?.read_only && !showBasic" class="notice">{{ readOnlyNotice }}</p>
+        <BasicModeView v-if="showBasic" />
         <RouterView v-else-if="route.path !== '/' || status" />
         <p v-else class="empty">Connecting to Local Audio...</p>
       </main>

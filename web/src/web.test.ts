@@ -51,7 +51,7 @@ it('preserves an Ingress prefix and selects the socket protocol', () => {
   expect(socketUrl('status').protocol).toBe('ws:')
 })
 
-it.each([[403, 'Read-only'], [503, 'PulseAudio']] as const)('explains HTTP %i', async (status, reason) => {
+it.each([[403, 'Standalone installs are read-only'], [503, 'PulseAudio']] as const)('explains HTTP %i', async (status, reason) => {
   vi.mocked(fetch).mockResolvedValue(new Response(null, { status }))
   await expect(request('devices')).rejects.toThrow(reason)
 })
@@ -96,6 +96,12 @@ it('selects Basic mode and persists theme changes across mounts', async () => {
   for (const text of ['Kitchen', 'Playing', 'USB DAC', '48 kHz', '8928', '1.0 MB']) {
     expect(basic.text()).toContain(text)
   }
+  expect(basic.text()).toContain('configured via Home Assistant')
+  sockets[0].sendFrame({ ...status, players: [player], read_only: true })
+  await nextTick()
+  expect(wrapper.text()).not.toContain('Home Assistant')
+  expect(wrapper.findAll('.notice')).toHaveLength(1)
+  expect(basic.text()).toContain("You can't make changes from this page")
   expect(document.documentElement.dataset.theme).toBe('dark')
   await wrapper.get('[aria-label="Use light theme"]').trigger('click')
   expect(document.documentElement.dataset.theme).toBe('light')

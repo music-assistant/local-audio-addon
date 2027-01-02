@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { Cable, GitFork, SlidersHorizontal, Mic } from '@lucide/vue'
 import { useManager } from '../composables/useManagerStream'
+import { readOnlyNotice } from '../lib/api'
 import { memory } from '../lib/display'
 import PlayerHeader from '../components/PlayerHeader.vue'
 import Card from '../components/ui/Card.vue'
@@ -25,7 +26,8 @@ const features = [
     </PlayerHeader>
     <p v-else class="empty">No Basic player is running.</p>
   </Card>
-  <p class="notice">You don't need to use this page for basic playback &mdash; your player is already configured via Home Assistant.</p>
+  <p v-if="status?.read_only" class="notice">{{ readOnlyNotice }}</p>
+  <p v-else class="notice">You don't need to use this page for basic playback &mdash; your player is already configured via Home Assistant.</p>
   <h2>Explore Advanced Mode</h2>
   <div class="grid gap-4 sm:grid-cols-2">
     <Card v-for="feature in features" :key="feature.title">
