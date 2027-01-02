@@ -3,9 +3,12 @@
 ## 0.4.2
 
 - In Advanced Mode, ingress clients can split multichannel outputs into
-  mono or stereo sinks, combine outputs, and import existing PulseAudio
-  sinks from `default.pa`. The manager restores saved sinks and volumes
-  at startup.
+  mono or stereo sinks and combine outputs. The manager restores saved
+  sinks and volumes at startup.
+- The `default.pa` importer is currently ingress-only. Set `DEFAULT_PA_PATH`
+  or `--default-pa-path` to a file visible inside the container. HAOS does
+  not mount the host's `default.pa` by default. Standalone Compose access
+  requires the authentication and opt-in planned for T11.
 
 ## 0.4.1
 
