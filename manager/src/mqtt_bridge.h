@@ -5,6 +5,7 @@
 #include <functional>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <thread>
 
 namespace manager {
 using Publications = std::map<std::string, std::string>;
@@ -56,7 +57,9 @@ public:
 private:
     struct Session;
     boost::asio::io_context& io_;
-    std::shared_ptr<std::atomic_bool> resolving_ = std::make_shared<std::atomic_bool>(false);
+    std::atomic_bool resolving_{};
+    // Outlive replaced sessions, but join before the io_context and TLS runtime go away.
+    std::jthread connector_;
     Snapshot snapshot_;
     Dispatch dispatch_;
     std::shared_ptr<Session> session_;

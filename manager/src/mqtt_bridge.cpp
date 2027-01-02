@@ -8,7 +8,6 @@
 #include <condition_variable>
 #include <fstream>
 #include <mosquitto.h>
-#include <thread>
 
 namespace manager {
 using nlohmann::json;
@@ -157,8 +156,6 @@ Discovery discover(const MqttTopics& topics, const json& status, const json& pla
 struct MqttBridge::Session : std::enable_shared_from_this<Session> {
     MqttBridge& owner;
     asio::io_context& io;
-    std::shared_ptr<std::atomic_bool> resolving;
-    std::shared_ptr<std::mutex> posting = std::make_shared<std::mutex>();
     asio::steady_timer timer;
     Snapshot snapshot;
     Dispatch dispatch;
@@ -177,14 +174,14 @@ struct MqttBridge::Session : std::enable_shared_from_this<Session> {
     int offline_mid{};
 
     Session(MqttBridge& bridge, const json& config, std::string installation)
-        : owner(bridge), io(bridge.io_), resolving(bridge.resolving_), timer(io), snapshot(bridge.snapshot_),
+        : owner(bridge), io(bridge.io_), timer(io), snapshot(bridge.snapshot_),
           dispatch(bridge.dispatch_), host(config.at("host")),
           topics{config.at("discovery_prefix"), config.at("base_topic"), std::move(installation)},
           availability(topics.availability()),
           port(config.at("port")), status{{"status", "connecting"}, {"broker", host + ":" + std::to_string(port)}} {
         static const int init = mosquitto_lib_init();
         if (init) throw std::runtime_error("MQTT init failed");
-        client.reset(mosquitto_new(nullptr, true, this), mosquitto_destroy);
+        client.reset(mosquitto_new(nullptr, true, nullptr), mosquitto_destroy);
         auto m = client.get();
         auto username = config.at("username").get<std::string>();
         auto password = config.at("password").get<std::string>();
@@ -198,6 +195,7 @@ struct MqttBridge::Session : std::enable_shared_from_this<Session> {
 
     void callbacks() {
         auto m = client.get();
+        mosquitto_user_data_set(m, this);
         mosquitto_connect_callback_set(m, [](auto*, void* ctx, int rc) {
             static_cast<Session*>(ctx)->post([rc](Session& s) {
                 if (rc) s.error("Broker refused connection");
@@ -244,14 +242,13 @@ struct MqttBridge::Session : std::enable_shared_from_this<Session> {
     }
 
     void connect() {
-        // connect_async still does blocking DNS. Limit this to one lookup across reloads,
-        // without delaying audio work or waiting for the resolver during SIGTERM.
-        if (resolving->exchange(true)) return reconnect();
-        std::thread([weak = weak_from_this(), client = client, host = host, port = port,
-                     resolving = resolving, posting = posting, &io = io] {
+        // connect_async performs DNS and TLS setup synchronously. Keep it off the
+        // manager loop and serialize attempts across configuration reloads.
+        if (owner.resolving_.exchange(true)) return reconnect();
+        owner.connector_ = std::jthread([weak = weak_from_this(), client = client, host = host,
+                                        port = port, &resolving = owner.resolving_, &io = io] {
             int rc = mosquitto_connect_async(client.get(), host.c_str(), port, 30);
-            resolving->store(false);
-            std::lock_guard lock(*posting);
+            resolving.store(false);
             if (weak.expired()) return;
             asio::post(io, [weak, rc] {
                 auto s = weak.lock();
@@ -264,7 +261,7 @@ struct MqttBridge::Session : std::enable_shared_from_this<Session> {
                 s->error("Cannot connect to broker");
                 s->reconnect();
             });
-        }).detach();
+        });
     }
 
     void error(const char* message) {
@@ -301,11 +298,7 @@ struct MqttBridge::Session : std::enable_shared_from_this<Session> {
     }
 
     ~Session() {
-        if (!started) {
-            // Complete any in-flight post before the owning io_context can be destroyed.
-            std::lock_guard lock(*posting);
-            return;
-        }
+        if (!started) return;
         if (status["status"] == "connected") {
             std::unique_lock lock(mutex);
             if (!mosquitto_publish(client.get(), &offline_mid, availability.c_str(), 7, "offline", 1, true))
