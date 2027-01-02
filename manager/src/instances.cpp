@@ -4,6 +4,8 @@
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
 #include <charconv>
+#include <cmath>
+#include <format>
 #include <fstream>
 #include <unistd.h>
 
@@ -11,16 +13,41 @@ namespace manager {
 namespace fs = std::filesystem;
 
 std::string pulse_format(std::string formats) {
-    // v1.0.1 Pulse advertises only stereo, even on surround hardware. A pin
-    // outside that advertised list is fatal. Preserve the requested ordering.
+    // The catalog already limits remaps. Only Opus needs a codec-specific cap.
     for (size_t start = 0; start < formats.size();) {
         auto end = formats.find(',', start);
         auto sep = formats.rfind(':', end);
         if (sep == formats.npos || sep < start) return {};
-        formats.replace(sep + 1, end - sep - 1, "2");
-        start = sep + 3;
+        auto channels = std::string_view(formats).substr(sep + 1, end - sep - 1);
+        if (formats.compare(start, 5, "opus:") == 0 && channels != "1" && channels != "2") {
+            formats.replace(sep + 1, end - sep - 1, "2");
+            end = sep + 2;
+        }
+        if (end == formats.npos) break;
+        start = end + 1;
     }
     return formats;
+}
+
+static void validate_audio_options(const Instance& p) {
+    if (p.channel_map) {
+        std::set<std::string_view> remaining{"fl", "fr", "fc", "lfe", "rl", "rr", "sl", "sr"};
+        std::string_view list = *p.channel_map;
+        for (;;) {
+            auto comma = list.find(',');
+            if (!remaining.erase(list.substr(0, comma)))
+                throw std::invalid_argument("Invalid channel_map speaker");
+            if (comma == list.npos) break;
+            list.remove_prefix(comma + 1);
+        }
+        const bool surround51 = remaining.size() == 2 && remaining.contains("sl") &&
+                                remaining.contains("sr");
+        if (p.source || (!remaining.empty() && !surround51))
+            throw std::invalid_argument("Expected a 5.1 or 7.1 player channel_map");
+    }
+    if (p.signal_threshold && (!p.source || !std::isfinite(*p.signal_threshold) ||
+                               *p.signal_threshold < -100 || *p.signal_threshold > 0))
+        throw std::invalid_argument("Expected line-in signal_threshold in -100..0 dBFS");
 }
 
 Formats format_catalog(Capabilities caps, bool remap) {
@@ -133,6 +160,9 @@ Instances InstanceStore::load() {
                 throw std::invalid_argument("Invalid instance identity");
             p.device = node[source ? "source" : "device"].as<std::string>("");
             p.format = node["format"].as<std::string>("");
+            if (node["channel_map"]) p.channel_map = node["channel_map"].as<std::string>();
+            if (node["signal_threshold"]) p.signal_threshold = node["signal_threshold"].as<double>();
+            validate_audio_options(p);
             if (!source) p.buffer_ms = read_buffer_ms(node);
             if (node["server"]) p.server = node["server"].as<std::string>();
             p.port = setting<uint16_t>(node, "port", 0);
@@ -159,6 +189,7 @@ void InstanceStore::save(const Instances& items, bool source) const {
     YAML::Node list(YAML::NodeType::Sequence);
     for (auto& [id, p] : items) {
         if (p.source != source) continue;
+        validate_audio_options(p);
         YAML::Node node;
         node["id"] = id;
         node["name"] = p.name;
@@ -167,6 +198,8 @@ void InstanceStore::save(const Instances& items, bool source) const {
         node["enabled"] = p.enabled;
         if (p.server) node["server"] = *p.server;
         node[source ? "source" : "device"] = p.device;
+        if (p.channel_map) node["channel_map"] = *p.channel_map;
+        if (p.signal_threshold) node["signal_threshold"] = *p.signal_threshold;
         if (!source) {
             if (p.buffer_ms) node["buffer_ms"] = *p.buffer_ms;
             node["format"] = p.format;
@@ -296,6 +329,7 @@ std::optional<int> InstanceStore::effective_buffer(const Instance& p) const {
 }
 
 ManagedProcessSpec InstanceStore::render(const Instance& p, const std::string& sink) const {
+    validate_audio_options(p);
     auto spec = paths.basic;
     spec.id = p.id;
     spec.name = p.name;
@@ -316,7 +350,10 @@ ManagedProcessSpec InstanceStore::render(const Instance& p, const std::string& s
     options["port"] = std::to_string(p.port);
     if (p.source) {
         spec.args.insert(spec.args.end(), {"-o", "null", "--input", "pulse:" + p.device});
+        if (p.signal_threshold)
+            spec.args.insert(spec.args.end(), {"--signal-threshold", std::format("{}", *p.signal_threshold)});
     } else {
+        if (p.channel_map) spec.args.insert(spec.args.end(), {"--channel-map", *p.channel_map});
         if (auto ms = effective_buffer(p)) options["buffer-ms"] = std::to_string(*ms);
         if (!sink.empty()) options["output"] = "pulse:" + sink;
         else if (!options.contains("output")) options["output"] = "pulse";

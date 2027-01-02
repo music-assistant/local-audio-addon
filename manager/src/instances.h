@@ -20,6 +20,8 @@ struct Instance {
     std::string hook_start, hook_stop;
     std::optional<std::string> server;
     std::optional<int> buffer_ms;
+    std::optional<std::string> channel_map;
+    std::optional<double> signal_threshold;
 };
 using Instances = std::map<std::string, Instance>;
 

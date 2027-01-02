@@ -29,7 +29,8 @@ TEST_CASE("Format preferences preserve hardware channels and clamp remaps") {
         caps.inferred = true;
         REQUIRE(format_catalog(caps, true) == Formats{"pcm:48000:16:1"});
     }
-    REQUIRE(pulse_format("flac:48000:24:8,pcm:44100:16:8") == "flac:48000:24:2,pcm:44100:16:2");
+    REQUIRE(pulse_format("flac:48000:24:8,opus:48000:16:6,pcm:44100:16:6,opus:48000:16:1") ==
+            "flac:48000:24:8,opus:48000:16:2,pcm:44100:16:6,opus:48000:16:1");
 }
 
 namespace {
@@ -38,6 +39,52 @@ struct Directory {
     fs::path dir = mkdtemp(path);
     ~Directory() { fs::remove_all(dir); }
 };
+}
+
+TEST_CASE_METHOD(Directory, "Player maps and line-in thresholds round-trip into CLI arguments") {
+    ConfigPaths paths;
+    paths.data = paths.run = dir;
+    InstanceStore store(paths);
+    store.promote();
+    auto items = store.load();
+    auto& player = items.at("basic");
+    auto& source = items["usb"];
+    source.id = source.name = source.identity_guid = "usb";
+    source.source = true;
+    source.device = "input";
+    auto argument = [&](const Instance& p, std::string flag) {
+        auto args = store.render(p, "hardware").args;
+        auto it = std::ranges::find(args, flag);
+        return it == args.end() ? std::string{} : args.at(it - args.begin() + 1);
+    };
+    REQUIRE(argument(player, "--channel-map").empty());
+    REQUIRE(argument(source, "--signal-threshold").empty());
+    for (auto map : {"fl,fr,rl,rr,fc,lfe", "fl,fr,rl,rr,fc,lfe,sl,sr"}) {
+        player.channel_map = map;
+        player.format = std::string(map).ends_with("sr") ? "pcm:48000:24:8" : "flac:48000:16:6";
+        store.save(items, false);
+        auto loaded = store.load().at("basic");
+        REQUIRE(argument(loaded, "--channel-map") == map);
+        REQUIRE(argument(loaded, "--audio-format") == player.format);
+    }
+    for (double threshold : {-100., -45.25, 0.}) {
+        source.signal_threshold = threshold;
+        store.save(items, true);
+        auto loaded = store.load().at("usb");
+        REQUIRE(std::stod(argument(loaded, "--signal-threshold")) == threshold);
+    }
+    for (auto map : {"", "fl,fr", "fl,fr,rl,rr,fc,fl", "fl,fr,rl,rr,fc,bad", "fl,fr,rl,rr,fc,lfe,"}) {
+        player.channel_map = map;
+        REQUIRE_THROWS_AS(store.render(player, "hardware"), std::invalid_argument);
+    }
+    for (double value : {-100.1, 0.1, std::numeric_limits<double>::infinity(),
+                         std::numeric_limits<double>::quiet_NaN()}) {
+        source.signal_threshold = value;
+        REQUIRE_THROWS_AS(store.save(items, true), std::invalid_argument);
+    }
+    std::ofstream(paths.config().parent_path() / "line-ins.yaml")
+        << "- id: usb\n  name: USB\n  identity_guid: usb\n  signal_threshold: .nan\n";
+    REQUIRE_THROWS_AS(store.load(), std::invalid_argument);
 }
 
 TEST_CASE_METHOD(Directory, "Audio requests distinguish unreachable servers from empty inventories") {
