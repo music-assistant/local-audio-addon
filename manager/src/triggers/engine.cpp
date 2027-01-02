@@ -99,9 +99,15 @@ void Channel::update(const json& config, const std::set<std::string>& playing,
         [&](const json& sink) { return playing.contains(sink.get_ref<const std::string&>()); });
     if (wanted == active && !release) return;
     active = wanted;
+    if (forced) return;
+    // A timed-out command might have reached the device. Reassert the new
+    // target even if it matches our last confirmed level.
+    bool uncertain = retry.has_value();
+    retry.reset();
+    backoff = 1s;
     due = Clock::time_point::max();
     scheduled_off.reset();
-    if (forced || active == power) return;
+    if (!uncertain && active == power) return;
     if (active) due = now + milliseconds(std::lround(config.at("on_delay_seconds").get<double>() * 1000));
     else {
         auto delay = seconds(config.at("off_delay_seconds").get<int>());
@@ -110,22 +116,35 @@ void Channel::update(const json& config, const std::set<std::string>& playing,
     }
 }
 
-void Engine::Board::set(size_t index, bool on) {
+bool Engine::Board::set(size_t index, bool on) {
     auto& ch = channels.at(index);
+    if (ch.retry != on) ch.backoff = 1s;
+    ch.retry.reset();
     ch.due = Clock::time_point::max();
     ch.scheduled_off.reset();
-    if (!driver) return;
+    if (!driver) return false;
     try {
         driver->set(index + 1, on);
         ch.power = on;
+        return true;
     } catch (const std::exception&) {
-        driver.reset();
+        ch.retry = on;
+        ch.due = Clock::now() + ch.backoff;
+        if (!on) ch.scheduled_off = system_clock::to_time_t(system_clock::now() + ch.backoff);
+        if (logs) logs->append({{}, "error", "triggers", id,
+            "Relay or webhook failed on channel " + std::to_string(index + 1) +
+            (on ? " (ON)" : " (OFF)") + "; retrying in " + std::to_string(ch.backoff.count()) + "s"});
+        ch.backoff = std::min(ch.backoff * 2, 60s);
+        return false;
     }
 }
 
-void Engine::Board::behavior(const std::string& mode) {
-    if (mode == "NoChange") return;
-    for (size_t i = 0; i < channels.size(); ++i) set(i, mode == "AllOn");
+bool Engine::Board::behavior(const std::string& mode) {
+    if (mode == "NoChange" || !driver) return true;
+    bool ok = true;
+    for (size_t i = 0; i < channels.size(); ++i)
+        if (!set(i, mode == "AllOn")) ok = false;
+    return ok;
 }
 
 Engine::Engine(boost::asio::thread_pool& pool, std::filesystem::path path, bool mock,
@@ -135,6 +154,8 @@ Engine::Engine(boost::asio::thread_pool& pool, std::filesystem::path path, bool 
 
 void Engine::connect(const json& config) {
     auto& board = boards_[config.at("id").get<std::string>()];
+    board.id = config.at("id");
+    board.logs = logs_;
     board.driver.reset();
     board.channels.resize(config.at("channel_count").get<int>());
     if (!config_.at("enabled").get<bool>()) return;
@@ -163,6 +184,7 @@ void Engine::connect(const json& config) {
         if (logs_) logs_->append({{}, "error", "triggers", config.at("id"), error.what()});
         board.driver.reset();
     } catch (const std::exception&) {
+        if (logs_) logs_->append({{}, "error", "triggers", board.id, "Cannot open relay board"});
         board.driver.reset();
     }
 }
@@ -249,16 +271,23 @@ void Engine::refresh() {
         if (!board.driver) continue;
         for (size_t i = 0; i < board.channels.size(); ++i) {
             auto& ch = board.channels[i];
-            ch.update(config.at("channels").at(i), playing, now);
-            if (ch.due <= now) board.set(i, ch.active);
+            if (config_.at("enabled").get<bool>()) ch.update(config.at("channels").at(i), playing, now);
+            if (ch.due <= now) board.set(i, ch.retry.value_or(ch.active));
             next = std::min(next, ch.due);
         }
+        if (!config_.at("enabled").get<bool>() &&
+            std::ranges::none_of(board.channels, [](const Channel& ch) { return ch.retry.has_value(); }))
+            board.driver.reset();
     }
     if (next != Clock::time_point::max()) {
         timer_.expires_at(next);
         timer_.async_wait([this](auto ec) { if (!ec) refresh(); });
     }
     publish_(snapshot(false));
+}
+
+static AudioResponse relay_failure() {
+    return {503, {{"error", "The relay board or webhook did not respond"}}};
 }
 
 AudioResponse Engine::request(std::string_view method, std::string_view path, const json& body,
@@ -277,9 +306,14 @@ AudioResponse Engine::request(std::string_view method, std::string_view path, co
         if (enabled != config_.at("enabled")) {
             next["enabled"] = enabled;
             save(std::move(next));
-            for (auto& [id, state] : boards_) state.behavior("AllOff");
-            boards_.clear();
-            for (const auto& board : config_.at("boards")) connect(board);
+            if (enabled) {
+                for (const auto& board : config_.at("boards")) connect(board);
+            } else {
+                for (auto& [id, state] : boards_) {
+                    for (auto& ch : state.channels) ch.forced = ch.active = false;
+                    state.behavior("AllOff");
+                }
+            }
         }
     } else if (path == "/api/triggers/boards" && method == "POST") {
         auto input = body;
@@ -322,9 +356,12 @@ AudioResponse Engine::request(std::string_view method, std::string_view path, co
         if (it == list.end()) return {404};
         auto& state = boards_.at(id);
         if (!match[2].matched && method == "DELETE") {
+            if (!state.behavior("AllOff")) {
+                refresh();
+                return relay_failure();
+            }
             list.erase(it);
             save(std::move(next));
-            state.behavior("AllOff");
             boards_.erase(id);
         } else if (!match[2].matched && method == "PUT") {
             for (auto key : {"name", "startup_behavior", "shutdown_behavior", "channels"})
@@ -337,10 +374,15 @@ AudioResponse Engine::request(std::string_view method, std::string_view path, co
         } else if (match[2] == "/reconnect" && method == "POST") {
             if (!config_.at("enabled").get<bool>()) return {409};
             connect(*it);
+            if (!state.driver) {
+                refresh();
+                return relay_failure();
+            }
         } else if (match[3].matched) {
             auto index = size_t(std::stoi(match[3]) - 1);
             if (index >= state.channels.size()) return {404};
-            if (!state.driver) return {409};
+            if (!config_.at("enabled").get<bool>()) return {409};
+            if (!state.driver) return relay_failure();
             auto& ch = state.channels[index];
             if (match[4] == "override" && method == "PUT") {
                 bool enabled = body.at("enabled").get<bool>();
@@ -358,10 +400,11 @@ AudioResponse Engine::request(std::string_view method, std::string_view path, co
                 if (ch.forced && !on) return {409};
                 state.set(index, on);
             } else return {405};
-            if (!state.driver) {
-                refresh();
-                return {503};
+            refresh();
+            if (ch.retry) {
+                return relay_failure();
             }
+            return {200, snapshot(true), true};
         } else return {405};
     }
     refresh();
@@ -374,6 +417,6 @@ AudioResponse Engine::request(std::string_view method, std::string_view path, co
 } catch (const std::invalid_argument&) {
     return {400};
 } catch (const std::exception&) {
-    return {503};
+    return relay_failure();
 }
 }

@@ -1,6 +1,8 @@
 #include "triggers/engine.h"
 #include "triggers/hardware.h"
 #include <catch2/catch_test_macros.hpp>
+#include <boost/asio/post.hpp>
+#include <future>
 
 using namespace manager::triggers;
 using nlohmann::json;
@@ -25,6 +27,61 @@ TEST_CASE_METHOD(RelayFixture, "FTDI initialization failures are visible in mana
     REQUIRE(live["boards"][0]["connected"] == false);
     REQUIRE(logs->recent().size() == 1);
     REQUIRE(logs->recent().front().message.find("FTDI/libusb") != std::string::npos);
+}
+
+TEST_CASE_METHOD(RelayFixture, "Failed OFF retries on the timer without disabling other channels or leaking URLs") {
+    struct Flaky : IRelayBoard {
+        int failures = 2;
+        void set(int channel, bool on) override {
+            if (channel == 1 && !on && failures-- > 0)
+                throw std::runtime_error("https://user:secret@host/?token=private");
+        }
+    };
+    boost::asio::thread_pool worker(1);
+    std::promise<void> recovered;
+    manager::AudioResponse failed{}, other{};
+    bool waiting = false;
+    Engine engine(worker, path, true, [&](json state) {
+        live = std::move(state);
+        if (waiting && live["boards"][0]["channels"][0]["power"] == false) recovered.set_value();
+    }, [](const json&, bool) { return std::make_unique<Flaky>(); }, logs);
+    boost::asio::post(worker, [&] {
+        engine.request("PUT", "/api/triggers/enabled", {{"enabled", true}}, true);
+        engine.request("POST", "/api/triggers/boards",
+                       {{"type", "virtual"}, {"channel_count", 2}, {"startup_behavior", "AllOn"}}, true);
+        auto root = "/api/triggers/boards/" + live["boards"][0]["id"].get<std::string>();
+        failed = engine.request("POST", root + "/1/test", {{"on", false}}, true);
+        other = engine.request("POST", root + "/2/test", {{"on", false}}, true);
+        waiting = true;
+    });
+    auto status = recovered.get_future().wait_for(5s);
+    worker.stop();
+    worker.join();
+    REQUIRE(status == std::future_status::ready);
+    REQUIRE(failed.status == 503);
+    REQUIRE(failed.body["error"] == "The relay board or webhook did not respond");
+    REQUIRE(other.status == 200);
+    REQUIRE(other.body["boards"][0]["channels"][0]["scheduled_off_time"].is_number());
+    REQUIRE(live["boards"][0]["connected"] == true);
+    REQUIRE(live["boards"][0]["channels"][1]["power"] == false);
+    auto entries = logs->recent();
+    REQUIRE(entries.size() == 2);
+    CHECK(entries[0].message.find("retrying in 1s") != std::string::npos);
+    CHECK(entries[1].message.find("retrying in 2s") != std::string::npos);
+    CHECK(json(entries).dump().find("secret") == std::string::npos);
+    CHECK(json(entries).dump().find("private") == std::string::npos);
+}
+
+TEST_CASE_METHOD(RelayFixture, "Playback supersedes a pending failed OFF even when cached power is ON") {
+    Channel ch;
+    ch.power = true;
+    ch.retry = false;
+    ch.due = Clock::now() + 1s;
+    auto now = Clock::now();
+    ch.update({{"custom_sink_names", {"desk"}}, {"on_delay_seconds", 0}}, {"desk"}, now);
+    REQUIRE_FALSE(ch.retry.has_value());
+    REQUIRE(ch.due == now);
+    REQUIRE(ch.active);
 }
 
 TEST_CASE("Trigger union cancels a delayed start and counts down only after the last stop") {

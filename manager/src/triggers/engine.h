@@ -12,6 +12,8 @@ struct Channel {
     bool power{}, active{}, forced{};
     Clock::time_point due = Clock::time_point::max();
     std::optional<int64_t> scheduled_off;
+    std::optional<bool> retry;
+    std::chrono::seconds backoff{1};
     void update(const nlohmann::json& config, const std::set<std::string>& playing,
                 Clock::time_point now, bool release = false);
 };
@@ -20,10 +22,12 @@ struct Channel {
 class Engine {
     using Json = nlohmann::json;
     struct Board {
+        std::string id;
+        std::shared_ptr<LogStore> logs;
         std::unique_ptr<IRelayBoard> driver;
         std::vector<Channel> channels;
-        void set(size_t index, bool on);
-        void behavior(const std::string& mode);
+        bool set(size_t index, bool on);
+        bool behavior(const std::string& mode);
     };
     std::filesystem::path path_;
     bool mock_;

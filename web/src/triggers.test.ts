@@ -105,6 +105,15 @@ it('uses one-based channel controls and displays errors without changing switch 
   expect(wrapper.get('[role=alert]').text()).toContain('Busy')
 })
 
+it('reports relay failures instead of a PulseAudio outage', async () => {
+  const { wrapper } = await render()
+  const error = 'The relay board or webhook did not respond'
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error }, { status: 503 }))
+  await click('Test on')
+  expect(wrapper.get('[role=alert]').text()).toContain(error)
+  expect(wrapper.text()).not.toContain('PulseAudio')
+})
+
 it('validates distinct BCM lines and passes the selected GPIO identity and polarity', async () => {
   await render()
   await click('Discover Hardware')
