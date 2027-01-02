@@ -12,6 +12,7 @@ struct PlayerStatusKv {
     std::optional<int64_t> paired_servers, sample_rate, channels, bit_depth, position_ms,
                            duration_ms, player_volume, output_delay_ms;
     std::map<std::string, std::string> raw;
+    std::string pending_pin; // Private; never serialized by json().
     nlohmann::json json() const;
 };
 

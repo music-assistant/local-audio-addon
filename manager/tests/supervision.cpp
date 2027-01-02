@@ -12,6 +12,15 @@ using namespace manager;
 using namespace std::chrono_literals;
 using Local = asio::local::stream_protocol;
 
+TEST_CASE("Crash backoff is per instance, bounded and reset after a stable minute") {
+    CrashBackoff first, second;
+    for (auto expected : {5s, 10s, 20s, 40s, 60s, 60s})
+        REQUIRE(first.next(1s) == expected);
+    REQUIRE(second.next(1s) == 5s);
+    REQUIRE(first.next(59s) == 60s);
+    REQUIRE(first.next(60s) == 5s);
+}
+
 TEST_CASE("Control socket reads a complete reply and bounds stalled requests") {
     asio::io_context io;
     auto path = "/tmp/manager-test-" + std::to_string(getpid()) + ".sock";
@@ -43,6 +52,8 @@ TEST_CASE("Control socket reads a complete reply and bounds stalled requests") {
         REQUIRE(status.output_delay_ms == -20);
         REQUIRE(status.raw.at("future") == "a=b");
         auto serialized = status.json();
+        REQUIRE(status.pending_pin == "012345");
+        REQUIRE(serialized.dump().find("012345") == std::string::npos);
         REQUIRE_FALSE(serialized.contains("pairing_code"));
         for (auto key : {"pairing_code", "server_pairing_token_value", "pairing_psk_backup"}) {
             REQUIRE_FALSE(status.raw.contains(key));

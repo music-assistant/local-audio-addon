@@ -54,8 +54,19 @@ asio::awaitable<PlayerStatusKv> ControlSocket::query_status_kv(
         auto eq = line.find('=');
         if (eq == line.npos || !eq) continue;
         auto key = line.substr(0, eq);
-        if (key == "pairing_code" || key.find("pairing_token") != key.npos ||
-            key.find("pairing_psk") != key.npos) continue;
+        if (key == "pairing_code") {
+            auto pin = line.substr(eq + 1);
+            if (pin.size() == 6 && pin.find_first_not_of("0123456789") == pin.npos)
+                s.pending_pin = pin;
+            continue;
+        }
+        auto lower = key;
+        for (auto& c : lower) c = std::tolower(static_cast<unsigned char>(c));
+        if (lower.find("token") != key.npos || lower.find("psk") != key.npos ||
+            lower.find("pin") != key.npos || lower.find("pairing_code") != key.npos ||
+            lower.find("password") != key.npos || lower.find("secret") != key.npos ||
+            lower.find("credential") != key.npos || lower.find("url") != key.npos ||
+            lower == "last_pairing_reason") continue;
         s.raw[key] = line.substr(eq + 1);
     }
     if (s.raw.empty()) throw ControlError(ControlError::protocol, "Missing status fields");
