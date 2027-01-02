@@ -18,6 +18,7 @@ public:
     nlohmann::json players(bool sources = false) const;
     const nlohmann::json& trigger_state() const { return trigger_state_; }
     bool triggers_ready() const { return triggers_ready_; }
+    const std::string& trigger_error() const { return trigger_error_; }
     boost::asio::awaitable<void> remove_sink(std::string name);
     std::string_view mode() const {
         if (!startup_error_.empty()) return "error";
@@ -35,6 +36,7 @@ private:
     void launch(Instance&);
     void playback(const std::string& id, bool playing);
     boost::asio::awaitable<void> trigger_lifecycle(bool start);
+    boost::asio::awaitable<void> start_triggers();
     boost::asio::awaitable<AudioResponse> trigger_request(std::string method, std::string path,
                                                          std::string body, bool ingress);
     void status(const std::string& id, const PlayerStatusKv&);
@@ -60,5 +62,6 @@ private:
     triggers::Engine relays_;
     nlohmann::json trigger_state_ = {{"enabled", false}, {"boards", nlohmann::json::array()}};
     bool triggers_ready_{};
+    std::string trigger_error_;
 };
 }

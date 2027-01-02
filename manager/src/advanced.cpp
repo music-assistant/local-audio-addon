@@ -46,6 +46,19 @@ awaitable<void> Advanced::trigger_lifecycle(bool start) {
     co_return;
 }
 
+awaitable<void> Advanced::start_triggers() {
+    phase("triggers");
+    try {
+        co_await asio::co_spawn(relay_worker_, trigger_lifecycle(true), use_awaitable);
+        triggers_ready_ = true;
+    } catch (const std::exception&) {
+        // Parser errors may quote private webhook URLs.
+        trigger_error_ = "Cannot load triggers.yaml. Check the trigger configuration and restart.";
+        logs_->append({{}, "error", "triggers", "manager", trigger_error_});
+    }
+    for (auto name : {"hidbuttons", "mqtt"}) phase(name);
+}
+
 awaitable<AudioResponse> Advanced::trigger_request(std::string method, std::string path,
                                                    std::string body, bool ingress) {
     co_return relays_.request(method, path, body.empty() ? json::object() : json::parse(body),
@@ -165,12 +178,7 @@ awaitable<void> Advanced::restore() {
             }
         }
     }
-    if (!boot_pending_) {
-        phase("triggers");
-        co_await asio::co_spawn(relay_worker_, trigger_lifecycle(true), use_awaitable);
-        triggers_ready_ = true;
-        for (auto name : {"hidbuttons", "mqtt"}) phase(name);
-    }
+    if (!boot_pending_) co_await start_triggers();
 }
 
 void Advanced::release() {
@@ -202,10 +210,8 @@ awaitable<void> Advanced::reconcile() {
             co_return;
         }
         boot_pending_ = false;
-        for (auto name : {"players", "lineins", "triggers"}) phase(name);
-        co_await asio::co_spawn(relay_worker_, trigger_lifecycle(true), use_awaitable);
-        triggers_ready_ = true;
-        for (auto name : {"hidbuttons", "mqtt"}) phase(name);
+        for (auto name : {"players", "lineins"}) phase(name);
+        co_await start_triggers();
     }
     using Clock = std::chrono::steady_clock;
     auto next = Clock::time_point::max();
@@ -389,6 +395,7 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
             if (events_) events_->close();
             debounce_.cancel();
             triggers_ready_ = false;
+            trigger_error_.clear();
             co_await asio::co_spawn(relay_worker_, trigger_lifecycle(false), use_awaitable);
             co_await asio::co_spawn(worker_, change_mode(false, archive), use_awaitable);
             active_ = false;
@@ -523,6 +530,7 @@ awaitable<AudioResponse> Advanced::request(std::string method, std::string path,
                                            std::string query, std::string body) try {
     if (path == "/api/triggers" || path.starts_with("/api/triggers/")) {
         if (method != "GET" && !store_.paths.ingress_only) co_return AudioResponse{403};
+        if (!trigger_error_.empty()) co_return AudioResponse{503, {{"error", trigger_error_}}};
         if (method != "GET" && (!triggers_ready_ || busy_)) co_return AudioResponse{409};
         co_return co_await asio::co_spawn(relay_worker_,
             trigger_request(method, path, body, store_.paths.ingress_only), use_awaitable);

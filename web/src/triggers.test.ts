@@ -25,7 +25,7 @@ async function render(read_only = false, mode = 'advanced', triggers_ready = tru
     if (url.pathname.endsWith('/discover')) return Response.json([gpio])
     return Response.json({ enabled: true, boards: [board] })
   }))
-  const status = ref<{ mode: string, read_only: boolean, triggers_ready: boolean, triggers?: TriggerState<TriggerLiveChannel> }>(
+  const status = ref<{ mode: string, read_only: boolean, triggers_ready: boolean, trigger_error?: string, triggers?: TriggerState<TriggerLiveChannel> }>(
     { mode, read_only, triggers_ready },
   )
   const wrapper = mount(TriggersView, {
@@ -41,6 +41,14 @@ it('loads saved boards only after trigger startup completes', async () => {
   status.value.triggers_ready = true
   await flushPromises()
   expect(wrapper.text()).toContain('Studio')
+})
+
+it('shows trigger configuration failures instead of waiting for readiness forever', async () => {
+  const { wrapper, status } = await render(false, 'advanced', false)
+  status.value.trigger_error = 'Cannot load triggers.yaml'
+  await flushPromises()
+  expect(wrapper.get('[role=alert]').text()).toBe(status.value.trigger_error)
+  expect(wrapper.text()).not.toContain('Loading triggers')
 })
 
 function button(text: string) {

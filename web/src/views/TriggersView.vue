@@ -60,6 +60,7 @@ function mutate(path: string, body?: object, method?: 'POST' | 'PUT' | 'DELETE')
 
 <template>
   <p v-if="status && !advanced" class="notice">Switch to Advanced Mode to configure 12V triggers.</p>
+  <p v-else-if="status?.trigger_error" role="alert" class="notice">{{ status.trigger_error }}</p>
   <template v-else-if="state">
     <div class="row flex-wrap">
       <label class="row mr-auto font-semibold">

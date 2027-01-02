@@ -79,6 +79,24 @@ struct HttpFixture {
 using Fixture = HttpFixture<true>;
 using Standalone = HttpFixture<false>;
 
+TEST_CASE_METHOD(Fixture, "Broken trigger configuration does not abort player startup") {
+    auto root = std::filesystem::path(data);
+    std::ofstream(root / "basic.conf") << "name = Lounge\n";
+    std::filesystem::create_directories(root / "advanced");
+    std::ofstream(root / "advanced/triggers.yaml") << "boards: [https://private.example/token";
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    auto status = json::parse(get("/api/status").body());
+    REQUIRE(status["startup"].back() == "mqtt");
+    REQUIRE(status["triggers_ready"] == false);
+    REQUIRE(status["trigger_error"].get<std::string>().find("triggers.yaml") != std::string::npos);
+    REQUIRE(json::parse(get("/api/players").body()).front()["running"] == true);
+    auto response = get("/api/triggers");
+    REQUIRE(response.result_int() == 503);
+    REQUIRE(json::parse(response.body())["error"] == status["trigger_error"]);
+    REQUIRE(get("/api/logs").body().find("private.example") == std::string::npos);
+    REQUIRE(get("/api/mode/reset", false, http::verb::post).result_int() == 200);
+}
+
 TEST_CASE_METHOD(Standalone, "All relay mutations require ingress") {
     for (auto path : {"/api/triggers/enabled", "/api/triggers/boards/VIRTUAL:12345678",
                       "/api/triggers/boards/VIRTUAL:12345678/1/override"})

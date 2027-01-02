@@ -33,6 +33,7 @@ export interface Status {
   read_only: boolean
   triggers?: TriggerState<TriggerLiveChannel>
   triggers_ready?: boolean
+  trigger_error?: string
 }
 
 export interface TriggerDevice {

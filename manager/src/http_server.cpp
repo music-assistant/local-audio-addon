@@ -36,6 +36,7 @@ json HttpServer::status() const {
             {"startup", advanced_.startup()},
             {"triggers", advanced_.trigger_state()},
             {"triggers_ready", advanced_.triggers_ready()},
+            {"trigger_error", advanced_.trigger_error()},
             {"startup_error", advanced_.startup_error()},
             {"players_count", advanced_.player_count()},
             {"basic_player", basic_mode() ? supervisor_->basic_summary() : json(nullptr)},
