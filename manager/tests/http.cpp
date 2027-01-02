@@ -103,15 +103,21 @@ TEST_CASE_METHOD(Fixture, "Promotion, private instances, and reset preserve Basi
     REQUIRE(contents.find("--trigger basic start; echo hello") != contents.npos);
     REQUIRE(contents.find("manufacturer = Open Home Foundation") != contents.npos);
     REQUIRE(contents.find("product-name = Local Audio") != contents.npos);
-    auto created = get("/api/players", false, http::verb::post, R"({"id":"desk","name":"Desk"})");
+    auto created = get("/api/players", false, http::verb::post,
+        R"({"id":"desk","name":"Desk","server":"ws://override"})");
     REQUIRE(created.result_int() == 201);
+    REQUIRE(created.body().find("ws://override") == std::string::npos);
+    std::ifstream desk_conf(root / "run/players/desk.conf");
+    REQUIRE(std::string(std::istreambuf_iterator<char>(desk_conf), {}).find("server = ws://override")
+            != std::string::npos);
     auto desk = json::parse(created.body());
     auto dir = state / "players" / desk["identity_guid"].get<std::string>();
     REQUIRE(fs::status(dir).permissions() == fs::perms::owner_all);
     REQUIRE(fs::status(root / "run/players/desk.conf").permissions() ==
             (fs::perms::owner_read | fs::perms::owner_write));
     REQUIRE(desk["port"] == 8929);
-    REQUIRE(desk["pairing_port"] != saved[0]["pairing_port"].as<int>());
+    REQUIRE_FALSE(desk.contains("pairing_port"));
+    REQUIRE_FALSE(saved[0]["pairing_port"].IsDefined());
     REQUIRE(get("/api/players", false, http::verb::post,
                 R"({"name":"Injected\nhook-start = echo bad"})").result_int() == 400);
     REQUIRE(get("/api/players/desk", false, http::verb::put,

@@ -13,10 +13,70 @@ struct TempDir {
     ~TempDir() { fs::remove_all(path); }
 };
 
+TEST_CASE_METHOD(TempDir, "A missing player list imports Basic, but an empty list stays empty") {
+    InstanceStore store{{.data = path, .run = path / "run", .basic_conf = path / "basic.conf"}};
+    std::ofstream(store.paths.basic_conf) << "name = Kitchen\n";
+    AtomicYaml::write(store.paths.config(), YAML::Load("{}"));
+    auto items = store.load();
+    REQUIRE(items.size() == 1);
+    auto& basic = items.at("basic");
+    REQUIRE(basic.name == "Kitchen");
+    REQUIRE(store.state(basic) == path / "state");
+    REQUIRE(store.socket(basic) == path / "run/socket/control.sock");
+    Instance other;
+    other.id = "control";
+    REQUIRE(store.socket(other) != store.socket(basic));
+    store.save({}, false);
+    REQUIRE(store.load().empty());
+    std::ofstream(path / "advanced/players.yaml").close();
+    REQUIRE(store.load().empty());
+}
+
+TEST_CASE_METHOD(TempDir, "Promotion preserves the configured socket, pairing opt-in and fixed server") {
+    InstanceStore store{{.data = path, .run = path / "run", .basic_conf = path / "basic.conf"}};
+    store.paths.basic.control_socket = path / "run/custom.sock";
+    std::ofstream(store.paths.basic_conf) << "pairing-token-endpoint = [::1]:9234\nserver = ws://fixed\n";
+    store.promote();
+    auto items = store.load();
+    for (std::string id : {"second", "source"}) {
+        auto& p = items[id];
+        p.name = p.id = id;
+        p.identity_guid = new_guid();
+        p.source = id == "source";
+    }
+    store.allocate(items);
+    auto basic = store.render(items.at("basic"), "");
+    REQUIRE(basic.control_socket == store.paths.basic.control_socket);
+    REQUIRE(std::ranges::find(basic.args, "[::1]:9234") != basic.args.end());
+    auto second = store.render(items.at("second"), "");
+    REQUIRE(std::ranges::find(second.args, "[::1]:8930") != second.args.end());
+    auto source = store.render(items.at("source"), "");
+    REQUIRE(std::ranges::find(source.args, "--pairing-token-endpoint") == source.args.end());
+    auto config = [&](const Instance& item) {
+        std::ifstream input(store.conf(item));
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    for (auto& [id, item] : items)
+        REQUIRE(config(item).find("server = ws://fixed\n") != std::string::npos);
+    items.at("source").server = "ws://override";
+    store.save(items, true);
+    store.save(items, false);
+    std::ofstream(store.paths.basic_conf) << "server = ws://fixed\n";
+    items = store.load();
+    for (auto& [id, item] : items) {
+        auto spec = store.render(item, "");
+        REQUIRE(item.pairing_port == 0);
+        REQUIRE(std::ranges::find(spec.args, "--pairing-token-endpoint") == spec.args.end());
+    }
+    REQUIRE(config(items.at("source")).find("server = ws://override\n") != std::string::npos);
+}
+
 TEST_CASE_METHOD(TempDir, "Instance ports survive reload, avoid collisions and release paired endpoints") {
-    InstanceStore store{{.data = path, .run = path / "run"}};
+    InstanceStore store{{.data = path, .run = path / "run", .basic_conf = path / "basic.conf"}};
+    std::ofstream(store.paths.basic_conf) << "pairing-token-endpoint = 172.30.32.1:8930\n";
     AtomicYaml::write(store.paths.config(), YAML::Load(
         "advanced_mode: true\nbase_player_port: 8950\nbase_source_port: 8950"));
+    std::ofstream(path / "advanced/players.yaml") << "[]";
     auto items = store.load();
     for (std::string id : {"desk", "usb", "room"}) {
         auto& item = items[id];

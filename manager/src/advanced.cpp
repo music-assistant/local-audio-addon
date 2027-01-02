@@ -334,7 +334,10 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
                 if (!action.empty() && key != (action == "auto-resume" ? "auto_resume" : action))
                     co_return AudioResponse{400};
                 if (key == "name" && action.empty()) p.name = text(value);
-                else if (key == "device" && !source) {
+                else if (key == "server" && action.empty()) {
+                    if (value.is_null()) p.server.reset();
+                    else p.server = text(value);
+                } else if (key == "device" && !source) {
                     p.device = text(value);
                     p.format.clear();
                 } else if (key == "auto_resume" && !source) p.auto_resume = value.get<bool>();

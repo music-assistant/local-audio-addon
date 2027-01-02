@@ -2,6 +2,7 @@
 #include "atomic_yaml.h"
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
+#include <charconv>
 #include <fstream>
 #include <unistd.h>
 
@@ -70,16 +71,25 @@ void InstanceStore::allocate(Instances& items) const {
     };
     for (auto& [id, p] : items) {
         reserve(p.port);
-        if (p.paired || p.source) p.pairing_port = 0;
-        reserve(p.pairing_port);
+        if (!pairing_port_ || p.paired || p.source) p.pairing_port = 0;
+        else if (p.legacy) p.pairing_port = pairing_port_;
+        if (p.legacy) reserve(p.pairing_port);
+    }
+    // The validated Basic endpoint takes precedence over old allocated ports.
+    for (auto& [id, p] : items) {
+        if (!p.legacy && p.pairing_port &&
+            (p.pairing_port < 1024 || !used.insert(p.pairing_port).second))
+            p.pairing_port = 0;
     }
     for (auto& [id, p] : items)
         if (!p.port) p.port = free_port(p.source ? base_source_port : base_player_port);
     for (auto& [id, p] : items)
-        if (!p.source && !p.paired && !p.pairing_port) p.pairing_port = free_port(8930);
+        if (pairing_port_ && !p.source && !p.paired && !p.pairing_port)
+            p.pairing_port = free_port(8930);
 }
 
 Instances InstanceStore::load() {
+    read_basic();
     auto config = YAML::LoadFile(paths.config());
     base_player_port = config["base_player_port"].as<uint16_t>(8928);
     base_source_port = config["base_source_port"].as<uint16_t>(8950);
@@ -91,9 +101,13 @@ Instances InstanceStore::load() {
     std::set<std::string> identities;
     for (bool source : {false, true}) {
         auto path = file(paths, source);
-        if (!fs::exists(path)) continue;
+        if (!fs::exists(path)) {
+            if (!source) items.emplace("basic", basic_player());
+            continue;
+        }
         auto list = YAML::LoadFile(path);
-        if (!list.IsSequence()) throw std::invalid_argument("Expected instance list");
+        if (list.IsNull()) continue;
+        if (!list.IsSequence()) throw std::invalid_argument(path.filename().string() + ": expected list");
         for (auto node : list) {
             Instance p;
             p.source = source;
@@ -108,6 +122,7 @@ Instances InstanceStore::load() {
                 throw std::invalid_argument("Invalid instance identity");
             p.device = node[source ? "source" : "device"].as<std::string>("");
             p.format = node["format"].as<std::string>("");
+            if (node["server"]) p.server = node["server"].as<std::string>();
             p.port = node["port"].as<uint16_t>(0);
             p.pairing_port = node["pairing_port"].as<uint16_t>(0);
             p.paired = node["paired"].as<bool>(false);
@@ -132,6 +147,7 @@ void InstanceStore::save(const Instances& items, bool source) const {
         node["identity_guid"] = p.identity_guid;
         node["port"] = p.port;
         node["enabled"] = p.enabled;
+        if (p.server) node["server"] = *p.server;
         node[source ? "source" : "device"] = p.device;
         if (!source) {
             node["format"] = p.format;
@@ -147,27 +163,45 @@ void InstanceStore::save(const Instances& items, bool source) const {
     AtomicYaml::write(file(paths, source), list, true);
 }
 
-static Properties basic_options(const ConfigPaths& paths) {
-    Properties options;
+void InstanceStore::read_basic() {
+    basic_.clear();
+    pairing_address_.clear();
+    pairing_port_ = 0;
     std::ifstream input(paths.basic_conf);
     for (std::string line; std::getline(input, line);) {
         auto sep = line.find(" = ");
-        if (sep != line.npos) options[line.substr(0, sep)] = line.substr(sep + 3);
+        if (sep != line.npos) basic_[line.substr(0, sep)] = line.substr(sep + 3);
     }
-    return options;
+    // The launcher omits this option when pairing is disabled or the HAOS
+    // bridge is absent. Keep the address, including brackets for IPv6.
+    auto endpoint = basic_.extract("pairing-token-endpoint");
+    if (endpoint.empty()) return;
+    auto& value = endpoint.mapped();
+    auto colon = value.rfind(':');
+    if (colon == value.npos || !colon) throw std::invalid_argument("Invalid pairing endpoint");
+    auto end = value.data() + value.size();
+    auto port = std::from_chars(value.data() + colon + 1, end, pairing_port_);
+    if (port.ec != std::errc{} || port.ptr != end || pairing_port_ < 1024)
+        throw std::invalid_argument("Invalid pairing port");
+    pairing_address_ = value.substr(0, colon);
 }
 
-void InstanceStore::promote() {
-    auto options = basic_options(paths);
+Instance InstanceStore::basic_player() const {
     Instance p;
     p.id = "basic";
-    p.name = options.contains("name") ? options.at("name") : "Local Audio";
+    p.name = basic_.contains("name") ? basic_.at("name") : "Local Audio";
     p.legacy = true;
     p.identity_guid = new_guid();
     p.port = paths.basic.port.value_or(base_player_port);
-    if (options["output"].starts_with("pulse:")) p.device = options["output"].substr(6);
-    p.format = options["audio-format"];
-    Instances items{{p.id, p}};
+    if (auto it = basic_.find("output"); it != basic_.end() && it->second.starts_with("pulse:"))
+        p.device = it->second.substr(6);
+    if (basic_.contains("audio-format")) p.format = basic_.at("audio-format");
+    return p;
+}
+
+void InstanceStore::promote() {
+    read_basic();
+    Instances items{{"basic", basic_player()}};
     allocate(items);
     save(items, false);
     YAML::Node config;
@@ -191,7 +225,12 @@ fs::path InstanceStore::state(const Instance& p) const {
     return paths.state() / (p.source ? "sources" : "players") / p.identity_guid;
 }
 fs::path InstanceStore::socket(const Instance& p) const {
-    return paths.run / "socket" / (p.id + ".sock");
+    auto legacy = paths.basic.control_socket.empty() ? paths.run / "socket/control.sock"
+                                                      : paths.basic.control_socket;
+    if (p.legacy) return legacy;
+    auto path = paths.run / "socket" / (p.id + ".sock");
+    if (path == legacy) path += ".instance";
+    return path;
 }
 fs::path InstanceStore::conf(const Instance& p) const {
     return paths.run / "players" / (p.id + ".conf");
@@ -225,8 +264,9 @@ ManagedProcessSpec InstanceStore::render(const Instance& p, const std::string& s
     spec.control_socket = socket(p);
     spec.args = {"--config", conf(p), "--state-dir", spec.state_dir,
                  "--control-socket", spec.control_socket};
-    auto options = p.legacy ? basic_options(paths) : Properties{};
-    options.erase("pairing-token-endpoint");
+    auto options = p.legacy ? basic_ : Properties{};
+    if (p.server) options["server"] = *p.server;
+    else if (basic_.contains("server")) options["server"] = basic_.at("server");
     options.erase("audio-format");
     options["name"] = p.name;
     options["manufacturer"] = "Open Home Foundation";
@@ -241,8 +281,8 @@ ManagedProcessSpec InstanceStore::render(const Instance& p, const std::string& s
             auto format = options["output"].starts_with("pulse") ? pulse_format(p.format) : p.format;
             spec.args.insert(spec.args.end(), {"--audio-format", format});
         }
-        if (p.pairing_port) spec.args.insert(spec.args.end(),
-            {"--pairing-token-endpoint", "172.30.32.1:" + std::to_string(p.pairing_port)});
+        if (pairing_port_ && p.pairing_port && !p.paired) spec.args.insert(spec.args.end(),
+            {"--pairing-token-endpoint", pairing_address_ + ":" + std::to_string(p.pairing_port)});
         // Only a validated id and fixed verb enter the shell. User hooks come from
         // trusted local configuration, never HTTP input.
         spec.env_overrides["LOCAL_AUDIO_EVENTS"] = paths.run / "trigger-events.sock";
