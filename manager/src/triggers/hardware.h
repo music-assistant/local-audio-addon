@@ -10,6 +10,7 @@ struct FtdiError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 nlohmann::json discover_hardware();
+nlohmann::json identify_serial(const std::string& id, bool mock);
 std::unique_ptr<IRelayBoard> open_hardware(const nlohmann::json& board);
 
 namespace protocol {

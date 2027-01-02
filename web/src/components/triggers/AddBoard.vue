@@ -21,6 +21,7 @@ const pins = ref('')
 const activeLow = ref(false)
 const lines = computed(() => pins.value.split(',').map(s => s.trim()).map(s => /^\d+$/.test(s) ? Number(s) : NaN))
 const valid = computed(() => {
+  if (device.value?.type === 'ch340') return true
   if (device.value?.type === 'gpio') {
     const values = lines.value
     return values.length <= 16 && values.every(n => n <= 27) && new Set(values).size === values.length
@@ -28,6 +29,12 @@ const valid = computed(() => {
   if (device.value?.type === 'ftdi') return [4, 8].includes(count.value)
   return Number.isInteger(count.value) && count.value >= 1 && count.value <= 16
 })
+
+function configured(item: TriggerDevice) {
+  if (item.type !== 'ch340') return props.existing.includes(item.id)
+  const hash = item.id.slice(6)
+  return props.existing.includes(`LCUS:${hash}`) || props.existing.includes(`MODBUS:${hash}`)
+}
 
 async function discover() {
   if (props.disabled || loading.value) return
@@ -56,7 +63,8 @@ function configure(selected?: TriggerDevice) {
 async function add() {
   if (props.disabled || !valid.value || !name.value.trim()) return
   const type = device.value?.type ?? 'virtual'
-  const config = type === 'gpio' ? { lines: lines.value, active_low: activeLow.value } : { channel_count: count.value }
+  const config = type === 'gpio' ? { lines: lines.value, active_low: activeLow.value }
+    : type === 'ch340' ? {} : { channel_count: count.value }
   const body = { type, id: device.value?.id, name: name.value.trim(), ...config }
   if (await props.mutate('boards', body)) open.value = false
 }
@@ -76,8 +84,8 @@ async function add() {
             <h3>{{ item.name }}</h3>
             <code>{{ item.id }}</code>
           </div>
-          <Button variant="outline" :disabled="disabled || existing.includes(item.id)" @click="configure(item)">
-            {{ existing.includes(item.id) ? 'Already added' : 'Add' }}
+          <Button variant="outline" :disabled="disabled || configured(item)" @click="configure(item)">
+            {{ configured(item) ? 'Already added' : 'Add' }}
           </Button>
         </div>
       </template>
@@ -105,6 +113,7 @@ async function add() {
           <option :value="4">4</option><option :value="8">8</option>
         </select>
       </label>
+      <p v-else-if="device?.type === 'ch340'" class="notice">Adding this board will send relay queries to {{ device.name }} at 9600 baud. Only continue if this port is connected to a relay.</p>
       <p v-else-if="device">{{ count }} channels</p>
       <label v-else class="block">Virtual channels
         <input v-model.number="count" class="field" type="number" min="1" max="16" required :disabled="disabled">

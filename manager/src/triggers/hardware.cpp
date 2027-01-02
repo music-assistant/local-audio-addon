@@ -286,7 +286,11 @@ fs::path usb_parent(const fs::path& path, std::string_view vendor, std::string_v
     return {};
 }
 
-// Discovery and open share enumeration, but only discovery probes every CH340.
+std::string serial_hash(const fs::path& node) {
+    auto path = usb_parent("/sys/class/tty" / node.filename(), "1a86", "7523");
+    return path.empty() ? "" : port_hash(path.string());
+}
+
 struct Scan {
     json found = json::array();
     std::string type, id;
@@ -344,24 +348,19 @@ struct Scan {
     }
 
     std::unique_ptr<IRelayBoard> serial(const fs::path& node) {
-        auto path = usb_parent("/sys/class/tty" / node.filename(), "1a86", "7523");
-        if (path.empty()) return {};
-        auto hash = port_hash(path.string());
-        if (!id.empty() && id != (type == "modbus" ? "MODBUS:" : "LCUS:") + hash) return {};
-        try {
-            auto port = std::make_unique<Serial>(node);
-            Ch340RelayProbe probe(*port);
-            if (probe.modbus) {
-                if (match("modbus", "MODBUS:" + hash, 16, "SainSmart Modbus") && channels == 16)
-                    return std::make_unique<ModbusRelayBoard>(std::move(port));
-            } else if (probe.channels &&
-                       match("lcus", "LCUS:" + hash, probe.channels, "LCUS relay") &&
-                       channels == probe.channels) {
-                return std::make_unique<LcusRelayBoard>(std::move(port), channels);
-            }
-        } catch (const std::runtime_error&) {
-            if (!id.empty()) throw;
+        auto hash = serial_hash(node);
+        if (hash.empty()) return {};
+        if (id.empty()) {
+            match("ch340", "CH340:" + hash, 0, "CH340 " + node.string());
+            return {};
         }
+        if (id != (type == "modbus" ? "MODBUS:" : "LCUS:") + hash) return {};
+        auto port = std::make_unique<Serial>(node);
+        Ch340RelayProbe probe(*port);
+        if (probe.modbus && type == "modbus" && channels == 16)
+            return std::make_unique<ModbusRelayBoard>(std::move(port));
+        if (!probe.modbus && type == "lcus" && channels == probe.channels)
+            return std::make_unique<LcusRelayBoard>(std::move(port), channels);
         return {};
     }
 
@@ -406,6 +405,25 @@ json discover_hardware() {
     Scan scan;
     scan.run();
     return std::move(scan.found);
+}
+
+json identify_serial(const std::string& id, bool mock) {
+    if (mock) {
+        if (id == "CH340:00000002")
+            return {{"id", "LCUS:00000002"}, {"type", "lcus"}, {"channel_count", 4}};
+        return nullptr;
+    }
+    for (const auto& entry : fs::directory_iterator("/dev")) {
+        if (!entry.path().filename().string().starts_with("ttyUSB")) continue;
+        auto hash = serial_hash(entry.path());
+        if (hash.empty() || id != "CH340:" + hash) continue;
+        Serial port(entry.path());
+        Ch340RelayProbe probe(port);
+        if (!probe.channels) break;
+        return {{"id", (probe.modbus ? "MODBUS:" : "LCUS:") + hash},
+                {"type", probe.modbus ? "modbus" : "lcus"}, {"channel_count", probe.channels}};
+    }
+    return nullptr;
 }
 
 std::unique_ptr<IRelayBoard> open_hardware(const json& board) {

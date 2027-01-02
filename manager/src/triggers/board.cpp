@@ -45,7 +45,9 @@ json discover(bool mock) {
         {{"id", "FTDI:00000001"}, {"type", "ftdi"}, {"name", "Mock Ro8"},
          {"channel_count", 8}, {"is_port_based", true}},
         {{"id", "GPIO:00000001"}, {"type", "gpio"}, {"name", "Mock GPIO"},
-         {"channel_count", 16}, {"is_port_based", false}}
+         {"channel_count", 16}, {"is_port_based", false}},
+        {{"id", "CH340:00000002"}, {"type", "ch340"}, {"name", "Mock CH340 /dev/ttyUSB0"},
+         {"channel_count", 0}, {"is_port_based", true}}
     });
 }
 }

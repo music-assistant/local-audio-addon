@@ -129,6 +129,19 @@ it('can add a virtual board without probing hardware', async () => {
   expect(fetch).not.toHaveBeenCalledWith(apiUrl('triggers/discover'), undefined)
 })
 
+it('requires explicit confirmation before probing the selected serial port', async () => {
+  await render()
+  const port = { ...gpio, type: 'ch340', id: 'CH340:00000002', name: 'CH340 /dev/ttyUSB2' }
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json([port]))
+  await click('Discover Hardware')
+  const requests = vi.mocked(fetch).mock.calls.length
+  await click('Add')
+  expect(document.body.textContent).toContain('9600 baud')
+  expect(fetch).toHaveBeenCalledTimes(requests)
+  await click('Add board')
+  sent('boards', { type: 'ch340', id: port.id, name: port.name })
+})
+
 it('locks mutations in standalone mode and hides configuration outside advanced mode', async () => {
   const { wrapper, status } = await render(true)
   expect(wrapper.text()).toContain('Studio')

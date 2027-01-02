@@ -275,6 +275,15 @@ AudioResponse Engine::request(std::string_view method, std::string_view path, co
             std::ranges::transform(suffix, suffix.begin(), [](unsigned char c) { return std::toupper(c); });
             input["id"] = "VIRTUAL:" + suffix;
             input["is_port_based"] = false;
+        } else if (input.at("type") == "ch340") {
+            auto id = input.at("id").get<std::string>();
+            require(id.starts_with("CH340:") && id.size() == 14);
+            if (boards_.contains("LCUS:" + id.substr(6)) || boards_.contains("MODBUS:" + id.substr(6)))
+                return {409};
+            auto device = identify_serial(id, mock_);
+            if (device.is_null()) return {400, {{"error", "No supported relay responded on this serial port"}}};
+            input.update(device);
+            input["is_port_based"] = true;
         } else {
             auto devices = discover(mock_);
             auto found = std::ranges::find_if(devices, [&](auto& item) {

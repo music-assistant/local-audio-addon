@@ -38,7 +38,7 @@ export interface Status {
 
 export interface TriggerDevice {
   id: string
-  type: 'ftdi' | 'hid' | 'modbus' | 'lcus' | 'gpio' | 'virtual'
+  type: 'ftdi' | 'hid' | 'modbus' | 'lcus' | 'gpio' | 'virtual' | 'ch340'
   name: string
   channel_count: number
   is_port_based: boolean

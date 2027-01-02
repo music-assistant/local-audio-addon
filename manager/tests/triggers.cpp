@@ -56,6 +56,20 @@ TEST_CASE("Webhooks accept HTTP schemes only") {
     REQUIRE_FALSE(valid_webhook("ftp://example.org"));
 }
 
+TEST_CASE_METHOD(RelayFixture, "Only a selected CH340 port is identified as a relay") {
+    Engine engine(pool, path, true, [](json) {});
+    auto devices = engine.request("GET", "/api/triggers/discover", {}, false).body;
+    auto port = devices.back();
+    REQUIRE(port["type"] == "ch340");
+    REQUIRE(port["channel_count"] == 0);
+    REQUIRE(engine.request("POST", "/api/triggers/boards", port, false).status == 403);
+    auto result = engine.request("POST", "/api/triggers/boards", port, true);
+    REQUIRE(result.status == 200);
+    REQUIRE(result.body["boards"][0]["type"] == "lcus");
+    REQUIRE(result.body["boards"][0]["channel_count"] == 4);
+    REQUIRE(engine.request("POST", "/api/triggers/boards", port, true).status == 409);
+}
+
 TEST_CASE("Relay lifecycle, overrides and sink removal survive a configuration reload") {
     struct Recorder : IRelayBoard {
         std::vector<bool>& writes;
