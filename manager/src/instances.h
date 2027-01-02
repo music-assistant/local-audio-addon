@@ -3,6 +3,8 @@
 #include "config_paths.h"
 #include <set>
 
+namespace YAML { class Node; }
+
 namespace manager {
 using Formats = std::vector<std::string>;
 Formats format_catalog(Capabilities caps, bool remap);
@@ -37,6 +39,7 @@ struct InstanceStore {
     void prepare(const Instance& item) const;
     ManagedProcessSpec render(const Instance& item, const std::string& sink) const;
 private:
+    void read_settings(const YAML::Node&);
     void read_basic();
     Instance basic_player() const;
     Properties basic_;

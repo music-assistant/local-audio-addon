@@ -1,5 +1,6 @@
 #include "advanced.h"
 #include "atomic_yaml.h"
+#include "settings.h"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -286,6 +287,18 @@ awaitable<void> Advanced::change_mode(bool promote, bool archive) {
 }
 
 awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, const json& body) {
+    if (path == "/api/settings" || path == "/api/mqtt" || path == "/api/mqtt/status") {
+        if (method != "PUT" || path == "/api/mqtt/status") co_return AudioResponse{405};
+        auto result = co_await asio::co_spawn(worker_,
+            settings_request(store_.paths.config(), path, body), use_awaitable);
+        if (path == "/api/settings" && result.status == 200) {
+            store_.buffer_seconds = result.body.at("buffer_seconds");
+            store_.reset_sinks = result.body.at("reset_sinks");
+            store_.base_player_port = result.body.at("base_player_port");
+            store_.base_source_port = result.body.at("base_source_port");
+        }
+        co_return result;
+    }
     if (path.starts_with("/api/mode/")) {
         if (method != "POST") co_return AudioResponse{405};
         if (path == "/api/mode/promote") {
@@ -308,6 +321,7 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
             debounce_.cancel();
             co_await asio::co_spawn(worker_, change_mode(false, archive), use_awaitable);
             active_ = false;
+            store_ = InstanceStore(store_.paths);
             items_.clear();
             phases_ = {"configuration", "listening"};
             if (!store_.paths.basic_conf.empty()) supervisor_.start(store_.paths.basic);
@@ -444,6 +458,8 @@ awaitable<AudioResponse> Advanced::request(std::string method, std::string path,
         release();
         co_return result;
     }
+    if (path == "/api/settings" || path == "/api/mqtt" || path == "/api/mqtt/status")
+        co_return co_await asio::co_spawn(worker_, settings_request(store_.paths.config(), path), use_awaitable);
     if (path == "/api/players") co_return AudioResponse{200, players()};
     if (path == "/api/players/formats" || path == "/api/line-ins/devices") {
         auto current = co_await asio::co_spawn(worker_, inventory(false), use_awaitable);
@@ -481,8 +497,10 @@ awaitable<AudioResponse> Advanced::request(std::string method, std::string path,
     if (path.starts_with("/api/players/") && path.ends_with("/stats")) {
         auto entries = players();
         for (auto& entry : entries)
-            if (path == "/api/players/" + entry.at("id").get<std::string>() + "/stats")
+            if (path == "/api/players/" + entry.at("id").get<std::string>() + "/stats") {
+                if (active_) entry["buffer_seconds"] = store_.buffer_seconds;
                 co_return AudioResponse{200, entry};
+            }
     }
     co_return AudioResponse{404};
 } catch (const json::exception&) {

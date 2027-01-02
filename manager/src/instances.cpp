@@ -93,15 +93,18 @@ static T setting(const YAML::Node& node, const char* key, T fallback) {
     return node[key] ? node[key].as<T>() : fallback;
 }
 
-Instances InstanceStore::load() {
-    read_basic();
-    auto config = YAML::LoadFile(paths.config());
+void InstanceStore::read_settings(const YAML::Node& config) {
     base_player_port = setting<uint16_t>(config, "base_player_port", 8928);
     base_source_port = setting<uint16_t>(config, "base_source_port", 8950);
     reset_sinks = setting(config, "reset_sinks", true);
     buffer_seconds = setting(config, "buffer_seconds", 30u);
     if (base_player_port < 1024 || base_source_port < 1024)
         throw std::invalid_argument("Invalid port range");
+}
+
+Instances InstanceStore::load() {
+    read_basic();
+    read_settings(YAML::LoadFile(paths.config()));
     Instances items;
     std::set<std::string> identities;
     for (bool source : {false, true}) try {
@@ -215,11 +218,15 @@ Instance InstanceStore::basic_player() const {
 void InstanceStore::promote() {
     if (AtomicYaml::advanced(paths.config()))
         throw std::runtime_error("Advanced mode is already configured");
+    YAML::Node config;
+    if (fs::exists(paths.config())) {
+        config = YAML::LoadFile(paths.config());
+        read_settings(config);
+    }
     read_basic();
     Instances items{{"basic", basic_player()}};
     allocate(items);
     save(items, false);
-    YAML::Node config;
     config["advanced_mode"] = true;
     config["base_player_port"] = base_player_port;
     config["base_source_port"] = base_source_port;

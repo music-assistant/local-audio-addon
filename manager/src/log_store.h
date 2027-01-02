@@ -24,6 +24,7 @@ public:
     using Callback = std::function<void(const LogEntry&)>;
     explicit LogStore(std::filesystem::path file = {}) : file_(std::move(file)) {}
     void append(LogEntry entry);
+    void clear();
     std::vector<LogEntry> recent(const LogFilter& filter = {}) const;
     size_t subscribe(Callback callback);
     void unsubscribe(size_t id);
