@@ -20,7 +20,7 @@ int main(int argc, char** argv) try {
     });
     std::optional<manager::HttpServer> server;
     signals.async_wait([&](auto, int) {
-        if (server) server->shutdown_triggers();
+        if (server) server->shutdown();
         supervisor->stop_all();
     });
     try {

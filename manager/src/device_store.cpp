@@ -32,7 +32,7 @@ Identity identify(const Properties& props, const std::string& fallback) {
     } else id.key = "sink_" + key_part(fallback);
 
     for (auto name : {"device.bus_path", "device.serial", "device.vendor.id",
-                      "device.product.id", "alsa.long_card_name", "device.hid"})
+                      "device.product.id", "alsa.long_card_name", "device.hid", "alsa.card"})
         if (auto value = get(name); !value.empty()) id.identifiers[name] = value;
     auto bus = get("device.bus");
     if (bus == "bluetooth" || fallback.starts_with("bluez") || !get("api.bluez5.address").empty()) {
@@ -96,9 +96,21 @@ static YAML::Node lookup(const YAML::Node& root, const Identity& id) {
 }
 
 DeviceSettings DeviceStore::device(const Identity& id) const {
-    auto node = lookup(load(devices_), id);
-    return {node["alias"].as<std::string>(""), node["last_known_sink"].as<std::string>(""),
+    auto root = load(devices_);
+    auto node = lookup(root, id);
+    DeviceSettings result{node["alias"].as<std::string>(""), node["last_known_sink"].as<std::string>(""),
             node["hidden"].as<bool>(false), std::clamp(node["max_volume"].as<int>(100), 0, 100)};
+    // HID opt-in is not inherited from a sibling sink or a replacement at the same port.
+    if (id.bus_type == "usb" && root[id.key] && node["hid_buttons"]) {
+        auto saved = node["identifiers"];
+        for (auto key : {"device.serial", "device.vendor.id", "device.product.id"})
+            if (saved && saved[key] && saved[key].as<std::string>() != property(id.identifiers, key))
+                return result;
+        auto hid = node["hid_buttons"];
+        result.hid_buttons.enabled = hid["enabled"].as<bool>(false);
+        result.hid_buttons.last_input_path = hid["last_input_path"].as<std::string>("");
+    }
+    return result;
 }
 
 CardSettings DeviceStore::card(const Identity& id) const {
@@ -123,6 +135,10 @@ void DeviceStore::save_device(const Identity& id, const DeviceSettings& settings
     node["max_volume"] = std::clamp(settings.max_volume, 0, 100);
     node["last_known_sink"] = settings.last_known_sink;
     node["identifiers"] = id.identifiers;
+    if (id.bus_type == "usb") {
+        node["hid_buttons"]["enabled"] = settings.hid_buttons.enabled;
+        node["hid_buttons"]["last_input_path"] = settings.hid_buttons.last_input_path;
+    }
     save(devices_, id, node);
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "instances.h"
+#include "hid_buttons.h"
 #include "trigger_events.h"
 #include "triggers/engine.h"
 
@@ -7,7 +8,8 @@ namespace manager {
 class Advanced {
 public:
     Advanced(boost::asio::io_context&, const ConfigPaths&, ProcessSupervisor&,
-             boost::asio::thread_pool&, std::optional<AudioApi>&, std::shared_ptr<LogStore>);
+             boost::asio::thread_pool&, std::optional<AudioApi>&, std::shared_ptr<LogStore>,
+             HidButtons::Open mock_input = {});
     ~Advanced();
     void shutdown_triggers();
     void start(std::function<void()> progress);
@@ -36,6 +38,9 @@ private:
                                                 const nlohmann::json& body);
     void launch(Instance&);
     void playback(const std::string& id, bool playing);
+    void sync_hid();
+    void stop_hid();
+    std::filesystem::path hid_target(const std::string& key) const;
     boost::asio::awaitable<void> trigger_lifecycle(bool start);
     boost::asio::awaitable<void> start_triggers();
     boost::asio::awaitable<AudioResponse> trigger_request(std::string method, std::string path,
@@ -52,6 +57,12 @@ private:
     std::shared_ptr<LogStore> logs_;
     Instances items_;
     Inventory devices_;
+    struct Input {
+        Properties identifiers;
+        std::shared_ptr<HidButtons> listener;
+    };
+    std::map<std::string, Input> hid_;
+    HidButtons::Open mock_input_;
     std::vector<std::string> phases_{"configuration", "listening"};
     boost::asio::steady_timer debounce_{io_};
     bool active_{}, busy_{}, dirty_{}, hardware_changed_{}, boot_pending_{};

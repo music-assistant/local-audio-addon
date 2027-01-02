@@ -15,9 +15,9 @@ using asio::use_awaitable;
 
 Advanced::Advanced(asio::io_context& io, const ConfigPaths& paths, ProcessSupervisor& supervisor,
                    asio::thread_pool& worker, std::optional<AudioApi>& audio,
-                   std::shared_ptr<LogStore> logs)
+                   std::shared_ptr<LogStore> logs, HidButtons::Open mock_input)
     : io_(io), store_{paths}, supervisor_(supervisor), worker_(worker), audio_(audio),
-      logs_(std::move(logs)),
+      logs_(std::move(logs)), mock_input_(std::move(mock_input)),
       relays_(relay_worker_, paths.config().parent_path() / "triggers.yaml", paths.mock_hardware,
           [this](json state) {
               asio::post(io_, [this, state = std::move(state)] {
@@ -35,6 +35,7 @@ Advanced::Advanced(asio::io_context& io, const ConfigPaths& paths, ProcessSuperv
 }
 
 Advanced::~Advanced() {
+    stop_hid();
     if (events_) events_->close();
     shutdown_triggers();
     relay_worker_.join();
@@ -62,7 +63,9 @@ awaitable<void> Advanced::start_triggers() {
         trigger_error_ = "Cannot load triggers.yaml. Check the trigger configuration and restart.";
         logs_->append({{}, "error", "triggers", "manager", trigger_error_});
     }
-    for (auto name : {"hidbuttons", "mqtt"}) phase(name);
+    phase("hidbuttons");
+    sync_hid();
+    phase("mqtt");
 }
 
 awaitable<AudioResponse> Advanced::trigger_request(std::string method, std::string path,
@@ -84,6 +87,56 @@ static const Sink* find_sink(const Inventory& devices, const std::string& device
     for (auto& sink : devices.audio.sinks)
         if (sink.name == device || sink_id(devices.audio, sink).key == device) return &sink;
     return nullptr;
+}
+
+fs::path Advanced::hid_target(const std::string& key) const {
+    auto current = devices_.hid.find(key);
+    auto input = hid_.find(key);
+    if (current == devices_.hid.end() || input == hid_.end() ||
+        current->second.identifiers != input->second.identifiers) return {};
+    fs::path target;
+    for (auto& [id, player] : items_) {
+        if (player.source || !player.enabled || player.waiting || !supervisor_.managed(id)) continue;
+        auto sink = find_sink(devices_, player.device);
+        if (!sink || sink_id(devices_.audio, *sink).key != key) continue;
+        if (!target.empty()) return {}; // Never guess between two players on the same output.
+        target = store_.socket(player);
+    }
+    return target;
+}
+
+void Advanced::stop_hid() {
+    for (auto& [key, input] : hid_) input.listener->stop();
+    hid_.clear();
+}
+
+void Advanced::sync_hid() {
+    std::erase_if(hid_, [this](auto& item) {
+        auto current = devices_.hid.find(item.first);
+        if (current != devices_.hid.end() && current->second.identifiers == item.second.identifiers)
+            return false;
+        item.second.listener->stop();
+        return true;
+    });
+    if (store_.paths.mock_hardware && !mock_input_) return;
+    for (auto& [key, id] : devices_.hid) {
+        if (hid_.contains(key)) continue;
+        auto open = mock_input_;
+        if (!store_.paths.mock_hardware)
+            open = [id](std::string& path) { return HidButtons::open_device(id, path); };
+        auto listener = std::make_shared<HidButtons>(io_, std::move(open),
+            [this, key] { return hid_target(key); },
+            [this, id](const std::string& path) {
+                asio::post(worker_, [&audio = audio_, logs = logs_, id, path] {
+                    try { audio->hid_connection(id, path); }
+                    catch (const std::exception&) {
+                        logs->append({{}, "error", "audio", "manager", "Cannot save HID input state"});
+                    }
+                });
+            });
+        hid_.emplace(key, Input{id.identifiers, listener});
+        listener->start();
+    }
 }
 
 void Advanced::playback(const std::string& id, bool playing) {
@@ -210,6 +263,7 @@ awaitable<void> Advanced::reconcile() {
     if (boot_pending_) phases_.clear();
     devices_ = co_await asio::co_spawn(worker_,
         inventory(boot_pending_, std::exchange(hardware_changed_, false)), use_awaitable);
+    if (!boot_pending_) sync_hid();
     if (boot_pending_) {
         if (!devices_.audio.available) {
             phase("unavailable");
@@ -362,8 +416,8 @@ awaitable<void> Advanced::change_mode(bool promote, bool archive) {
 }
 
 awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, const json& body) {
-    if (path == "/api/settings" || path == "/api/mqtt" || path == "/api/mqtt/status") {
-        if (method != "PUT" || path == "/api/mqtt/status") co_return AudioResponse{405};
+    if (path == "/api/settings" || path == "/api/mqtt") {
+        if (method != "PUT") co_return AudioResponse{405};
         auto result = co_await asio::co_spawn(worker_,
             settings_request(*logs_, store_.paths.config(), path, body), use_awaitable);
         if (path == "/api/settings" && result.status == 200) {
@@ -412,6 +466,7 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
                 fs::remove(store_.conf(p));
             }
             if (events_) events_->close();
+            stop_hid();
             debounce_.cancel();
             triggers_ready_ = false;
             trigger_error_.clear();
@@ -586,7 +641,7 @@ awaitable<AudioResponse> Advanced::request(std::string method, std::string path,
         release();
         co_return result;
     }
-    if (path == "/api/settings" || path == "/api/mqtt" || path == "/api/mqtt/status")
+    if (path == "/api/settings" || path == "/api/mqtt")
         co_return co_await asio::co_spawn(worker_,
             settings_request(*logs_, store_.paths.config(), path), use_awaitable);
     if (path == "/api/players") co_return AudioResponse{200, players()};

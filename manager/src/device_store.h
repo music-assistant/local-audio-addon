@@ -16,6 +16,10 @@ struct DeviceSettings {
     std::string alias, last_known_sink;
     bool hidden{};
     int max_volume = 100;
+    struct {
+        bool enabled{};
+        std::string last_input_path;
+    } hid_buttons{};
 };
 struct CardSettings {
     std::string card_name, profile_name, boot_muted = "unset";

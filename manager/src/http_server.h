@@ -3,6 +3,7 @@
 #include "advanced.h"
 #include "config_paths.h"
 #include "log_store.h"
+#include "mqtt_bridge.h"
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/thread_pool.hpp>
@@ -19,7 +20,7 @@ public:
     HttpServer(boost::asio::io_context& io, ConfigPaths config, std::shared_ptr<LogStore> logs,
                std::shared_ptr<ProcessSupervisor> supervisor = {});
     ~HttpServer();
-    void shutdown_triggers() { advanced_.shutdown_triggers(); }
+    void shutdown() { mqtt_.stop(); advanced_.shutdown_triggers(); }
     uint16_t port() const { return acceptor_.local_endpoint().port(); }
     bool basic_mode() const { return advanced_.mode() == "basic"; }
     nlohmann::json status() const;
@@ -40,6 +41,7 @@ private:
     boost::asio::thread_pool audio_worker_{1};
     std::optional<AudioApi> audio_;
     Advanced advanced_;
+    MqttBridge mqtt_;
     std::deque<std::pair<std::string, std::string>> exports_;
     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };

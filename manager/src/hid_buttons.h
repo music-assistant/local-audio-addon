@@ -1,0 +1,35 @@
+#pragma once
+#include "control_socket.h"
+#include "device_store.h"
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/posix/stream_descriptor.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <linux/input.h>
+
+namespace manager {
+std::string hid_command(const input_event&, const PlayerStatusKv&);
+bool matches_usb_input(const Identity&, const std::filesystem::path& event,
+                       const std::filesystem::path& sound = "/sys/class/sound");
+
+class HidButtons : public std::enable_shared_from_this<HidButtons> {
+public:
+    using Open = std::function<int(std::string& path)>;
+    using Target = std::function<std::filesystem::path()>;
+    using Connection = std::function<void(const std::string&)>;
+    HidButtons(boost::asio::io_context&, Open, Target, Connection,
+               std::chrono::milliseconds retry = std::chrono::seconds(3));
+    static int open_device(const Identity&, std::string& path);
+    void start();
+    void stop();
+    bool connected() const { return input_.is_open(); }
+private:
+    boost::asio::awaitable<void> run();
+    boost::asio::posix::stream_descriptor input_;
+    boost::asio::steady_timer timer_;
+    Open open_;
+    Target target_;
+    Connection connection_;
+    std::chrono::milliseconds retry_;
+    bool stopped_{};
+};
+}
