@@ -1,6 +1,7 @@
 #include "control_socket.h"
 #include <boost/asio/local/stream_protocol.hpp>
 #include <boost/asio/read.hpp>
+#include <boost/asio/read_until.hpp>
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -45,10 +46,8 @@ asio::awaitable<std::string> ControlSocket::send_command(
     throw ControlError(ControlError::protocol, "Invalid control reply");
 }
 
-asio::awaitable<PlayerStatusKv> ControlSocket::query_status_kv(
-    std::filesystem::path path, Timeout timeout) {
-    auto payload = co_await send_command(path, "status-kv", timeout);
-    std::istringstream lines(payload);
+static PlayerStatusKv parse_status(std::string payload) {
+    std::istringstream lines(std::move(payload));
     PlayerStatusKv s;
     for (std::string line; std::getline(lines, line);) {
         auto eq = line.find('=');
@@ -106,7 +105,46 @@ asio::awaitable<PlayerStatusKv> ControlSocket::query_status_kv(
     s.output = text("output");
     s.input = text("input");
     s.input_streaming = text("input_streaming") == "1";
-    co_return s;
+    return s;
+}
+
+asio::awaitable<PlayerStatusKv> ControlSocket::query_status_kv(
+    std::filesystem::path path, Timeout timeout) {
+    co_return parse_status(co_await send_command(path, "status-kv", timeout));
+}
+
+asio::awaitable<void> ControlSocket::watch(
+    std::filesystem::path path, std::function<void(PlayerStatusKv)> update, Timeout timeout) {
+    auto executor = co_await asio::this_coro::executor;
+    auto socket = std::make_shared<Socket>(executor);
+    asio::steady_timer deadline(executor, timeout);
+    deadline.async_wait([socket](boost::system::error_code ec) {
+        if (!ec) socket->close(ec);
+    });
+    try {
+        co_await socket->async_connect(Socket::endpoint_type(path.string()), use_awaitable);
+        co_await asio::async_write(*socket, asio::buffer("watch\n", 6), use_awaitable);
+        std::string buffer;
+        constexpr size_t limit = 256 * 1024;
+        auto n = co_await asio::async_read_until(*socket, asio::dynamic_buffer(buffer, limit),
+                                                '\n', use_awaitable);
+        if (buffer.starts_with("error"))
+            throw ControlError(ControlError::rejected, "Watch rejected");
+        if (!buffer.starts_with("ok\n"))
+            throw ControlError(ControlError::protocol, "Invalid watch reply");
+        buffer.erase(0, n);
+        for (;;) {
+            n = co_await asio::async_read_until(*socket, asio::dynamic_buffer(buffer, limit),
+                                                "\n\n", use_awaitable);
+            // Only the initial snapshot has a deadline. Unchanged players can stay quiet.
+            deadline.cancel();
+            update(parse_status(buffer.substr(0, n)));
+            buffer.erase(0, n);
+        }
+    } catch (const boost::system::system_error& e) {
+        if (!socket->is_open()) throw ControlError(ControlError::timeout, "Watch timeout");
+        throw ControlError(ControlError::transport, e.what());
+    }
 }
 
 nlohmann::json PlayerStatusKv::json() const {

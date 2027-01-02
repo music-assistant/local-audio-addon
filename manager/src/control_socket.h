@@ -1,6 +1,7 @@
 #pragma once
 #include <boost/asio/awaitable.hpp>
 #include <filesystem>
+#include <functional>
 #include <nlohmann/json.hpp>
 #include <optional>
 
@@ -27,5 +28,8 @@ struct ControlSocket {
         std::filesystem::path path, std::string command, Timeout timeout = Timeout(2000));
     static boost::asio::awaitable<PlayerStatusKv> query_status_kv(
         std::filesystem::path path, Timeout timeout = Timeout(2000));
+    static boost::asio::awaitable<void> watch(
+        std::filesystem::path path, std::function<void(PlayerStatusKv)> update,
+        Timeout timeout = Timeout(2000));
 };
 }

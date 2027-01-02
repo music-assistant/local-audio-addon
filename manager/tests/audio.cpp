@@ -1,8 +1,12 @@
 #include "alsa_capabilities.h"
+#include "advanced.h"
+#include "atomic_yaml.h"
 #include "audio_api.h"
 #include "device_store.h"
 #include "log_store.h"
 #include "instances.h"
+#include <boost/asio/co_spawn.hpp>
+#include <boost/asio/use_future.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
 #include <unistd.h>
@@ -29,7 +33,8 @@ TEST_CASE("Format preferences preserve hardware channels and clamp remaps") {
         caps.inferred = true;
         REQUIRE(format_catalog(caps, true) == Formats{"pcm:48000:16:1"});
     }
-    REQUIRE(pulse_format("flac:48000:24:8,pcm:44100:16:8") == "flac:48000:24:2,pcm:44100:16:2");
+    REQUIRE(pulse_format("flac:48000:24:8,opus:48000:16:6,pcm:44100:16:6,opus:48000:16:1") ==
+            "flac:48000:24:8,opus:48000:16:2,pcm:44100:16:6,opus:48000:16:1");
 }
 
 namespace {
@@ -38,6 +43,145 @@ struct Directory {
     fs::path dir = mkdtemp(path);
     ~Directory() { fs::remove_all(dir); }
 };
+
+struct AudioManager : Directory {
+    boost::asio::io_context io;
+    boost::asio::thread_pool worker{1};
+    std::shared_ptr<LogStore> logs = std::make_shared<LogStore>();
+    ProcessSupervisor supervisor{io, logs, [](int) {}};
+    ConfigPaths paths{.data = dir, .run = dir / "run", .ingress_only = true, .mock_hardware = true};
+    std::optional<AudioApi> audio;
+    std::optional<Advanced> manager;
+    InstanceStore store;
+
+    AudioManager() : store(paths) {
+        paths.basic.executable = dir / "fake-player";
+        AtomicYaml::write_text(paths.basic.executable,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$2.args\"\nexec sleep 60\n", 0700);
+        AtomicYaml::write(paths.config(), YAML::Load("advanced_mode: true\nreset_sinks: false"));
+        store.save({}, false);
+        audio.emplace(paths.config(), std::make_unique<MockAudioBackend>(), true, [] {}, logs);
+        manager.emplace(io, paths, supervisor, worker, audio, logs);
+    }
+    void start() {
+        manager->start([] {});
+        io.run_for(std::chrono::milliseconds(150));
+        REQUIRE(manager->startup().back() == "mqtt");
+    }
+    AudioResponse request(std::string method, std::string path, nlohmann::json body) {
+        using namespace std::chrono_literals;
+        auto result = boost::asio::co_spawn(io, manager->request(method, path, "", body.dump()),
+                                            boost::asio::use_future);
+        auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (result.wait_for(0ms) != std::future_status::ready)
+            REQUIRE(io.run_one_until(deadline) == 1);
+        return result.get();
+    }
+};
+}
+
+TEST_CASE_METHOD(AudioManager, "Launch checks saved formats against the current card profile") {
+    auto snapshot = audio->snapshot();
+    Instance p;
+    p.id = p.name = p.identity_guid = "desk";
+    p.device = sink_id(snapshot, snapshot.sinks.front()).key;
+    p.format = "pcm:48000:24:8,flac:48000:16:6";
+    std::string expected;
+    SECTION("all saved formats are stale") {}
+    SECTION("supported preferences keep their order") {
+        expected = "flac:48000:24:2,pcm:44100:16:2";
+        p.format += ",pcm:12345:16:2," + expected;
+    }
+    store.save({{p.id, p}}, false);
+    start();
+    REQUIRE(store.load().at(p.id).format == p.format);
+    REQUIRE(manager->players().front().at("effective_format") == expected);
+    REQUIRE_FALSE(logs->recent({"warn", "advanced", "unsupported saved audio formats"}).empty());
+    std::ifstream args(store.conf(p).string() + ".args");
+    REQUIRE(args.good());
+    std::string text{std::istreambuf_iterator<char>(args), {}};
+    if (expected.empty()) REQUIRE(text.find("--audio-format") == text.npos);
+    else REQUIRE(text.find("--audio-format\n" + expected + "\n") != text.npos);
+}
+
+TEST_CASE_METHOD(AudioManager, "The instance API validates, persists and clears audio options") {
+    start();
+    const std::string map = "fl,fr,rl,rr,fc,lfe";
+    auto player = request("POST", "/api/players", {{"id","desk"}, {"name","Desk"}, {"channel_map",map}});
+    REQUIRE(player.status == 201);
+    REQUIRE(player.body.at("channel_map") == map);
+    auto source = request("POST", "/api/line-ins", {{"id","usb"}, {"name","USB"},
+                          {"source","alsa_input.usb-LineIn"}, {"signal_threshold",-56.5}});
+    REQUIRE(source.status == 201);
+    REQUIRE(source.body.at("signal_threshold") == -56.5);
+    for (auto bad : nlohmann::json::array({"fl,fr,fl", 123})) {
+        auto result = request("PUT", "/api/players/desk", {{"channel_map", bad}});
+        REQUIRE(result.status == 400);
+        REQUIRE(result.body.at("error").get<std::string>().find("fl,fr,fc,lfe,rl,rr") != std::string::npos);
+    }
+    for (auto bad : nlohmann::json::array({-101, 0.1, "0", false})) {
+        auto result = request("PUT", "/api/line-ins/usb", {{"signal_threshold", bad}});
+        REQUIRE(result.status == 400);
+        REQUIRE(result.body.at("error").get<std::string>().find("-100 to 0 dBFS") != std::string::npos);
+    }
+    REQUIRE(request("PUT", "/api/players/desk", {{"signal_threshold", 0}}).status == 400);
+    REQUIRE(request("PUT", "/api/line-ins/usb", {{"channel_map", map}}).status == 400);
+    REQUIRE(store.load().at("desk").channel_map == map);
+    REQUIRE(store.load().at("usb").signal_threshold == -56.5);
+    REQUIRE(request("PUT", "/api/players/desk", {{"channel_map", map + ",sl,sr"}}).status == 200);
+    REQUIRE(request("PUT", "/api/line-ins/usb", {{"signal_threshold", 0}}).status == 200);
+    REQUIRE(store.load().at("desk").channel_map == map + ",sl,sr");
+    REQUIRE(store.load().at("usb").signal_threshold == 0);
+    REQUIRE(request("PUT", "/api/players/desk", {{"channel_map", nullptr}}).status == 200);
+    REQUIRE(request("PUT", "/api/line-ins/usb", {{"signal_threshold", nullptr}}).status == 200);
+    REQUIRE_FALSE(store.load().at("desk").channel_map);
+    REQUIRE_FALSE(store.load().at("usb").signal_threshold);
+}
+
+TEST_CASE_METHOD(Directory, "Player maps and line-in thresholds round-trip into CLI arguments") {
+    ConfigPaths paths;
+    paths.data = paths.run = dir;
+    InstanceStore store(paths);
+    store.promote();
+    auto items = store.load();
+    auto& player = items.at("basic");
+    auto& source = items["usb"];
+    source.id = source.name = source.identity_guid = "usb";
+    source.source = true;
+    source.device = "input";
+    auto argument = [&](const Instance& p, std::string flag) {
+        auto args = store.render(p, "hardware").args;
+        auto it = std::ranges::find(args, flag);
+        return it == args.end() ? std::string{} : args.at(it - args.begin() + 1);
+    };
+    REQUIRE(argument(player, "--channel-map").empty());
+    REQUIRE(argument(source, "--signal-threshold").empty());
+    for (auto map : {"fl,fr,rl,rr,fc,lfe", "fl,fr,rl,rr,fc,lfe,sl,sr"}) {
+        player.channel_map = map;
+        player.format = std::string(map).ends_with("sr") ? "pcm:48000:24:8" : "flac:48000:16:6";
+        store.save(items, false);
+        auto loaded = store.load().at("basic");
+        REQUIRE(argument(loaded, "--channel-map") == map);
+        REQUIRE(argument(loaded, "--audio-format") == player.format);
+    }
+    for (double threshold : {-100., -45.25, 0.}) {
+        source.signal_threshold = threshold;
+        store.save(items, true);
+        auto loaded = store.load().at("usb");
+        REQUIRE(std::stod(argument(loaded, "--signal-threshold")) == threshold);
+    }
+    for (auto map : {"", "fl,fr", "fl,fr,rl,rr,fc,fl", "fl,fr,rl,rr,fc,bad", "fl,fr,rl,rr,fc,lfe,"}) {
+        player.channel_map = map;
+        REQUIRE_THROWS_AS(store.render(player, "hardware"), std::invalid_argument);
+    }
+    for (double value : {-100.1, 0.1, std::numeric_limits<double>::infinity(),
+                         std::numeric_limits<double>::quiet_NaN()}) {
+        source.signal_threshold = value;
+        REQUIRE_THROWS_AS(store.save(items, true), std::invalid_argument);
+    }
+    std::ofstream(paths.config().parent_path() / "line-ins.yaml")
+        << "- id: usb\n  name: USB\n  identity_guid: usb\n  signal_threshold: .nan\n";
+    REQUIRE_THROWS_AS(store.load(), std::invalid_argument);
 }
 
 TEST_CASE_METHOD(Directory, "Audio requests distinguish unreachable servers from empty inventories") {

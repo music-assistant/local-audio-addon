@@ -8,10 +8,11 @@ namespace YAML { class Node; }
 namespace manager {
 using Formats = std::vector<std::string>;
 Formats format_catalog(Capabilities caps, bool remap);
-std::string pulse_format(std::string formats);
+std::string pulse_format(std::string formats, const Formats* available = nullptr);
 
 struct Instance {
     std::string id, name, identity_guid, device, format;
+    std::string effective_format;
     uint16_t port{}, pairing_port{};
     bool source{}, legacy{}, enabled = true, auto_resume{}, paired{};
     bool waiting{}, resume_pending{};
@@ -20,8 +21,16 @@ struct Instance {
     std::string hook_start, hook_stop;
     std::optional<std::string> server;
     std::optional<int> buffer_ms;
+    std::optional<std::string> channel_map;
+    std::optional<double> signal_threshold;
 };
 using Instances = std::map<std::string, Instance>;
+inline constexpr auto channel_map_error =
+    "channel_map must list fl,fr,fc,lfe,rl,rr (5.1) or fl,fr,fc,lfe,rl,rr,sl,sr (7.1) "
+    "once each in device order, separated by commas";
+inline constexpr auto signal_threshold_error =
+    "signal_threshold must be a finite number from -100 to 0 dBFS inclusive";
+void validate_audio_options(const Instance& p);
 
 struct InstanceStore {
     explicit InstanceStore(ConfigPaths config) : paths(std::move(config)) {}

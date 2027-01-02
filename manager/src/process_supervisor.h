@@ -12,6 +12,16 @@ struct CrashBackoff {
     std::chrono::seconds next(std::chrono::steady_clock::duration uptime);
 };
 
+class WatchBackoff {
+public:
+    using Clock = std::chrono::steady_clock;
+    bool ready(Clock::time_point now) const { return now >= retry_; }
+    void failed(Clock::time_point now, bool rejected);
+private:
+    Clock::time_point retry_{};
+    std::chrono::seconds delay_{1};
+};
+
 struct ManagedProcessSpec {
     std::string id, name, executable = "/usr/bin/sendspin-cli";
     std::vector<std::string> args;
