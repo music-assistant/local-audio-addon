@@ -14,7 +14,7 @@ import Slider from '../components/ui/Slider.vue'
 import Switch from '../components/ui/Switch.vue'
 
 interface Settings {
-  buffer_seconds: number
+  buffer_ms: number | null
   reset_sinks: boolean
   base_player_port: number
   base_source_port: number
@@ -41,9 +41,9 @@ const password = ref('')
 const resetOpen = ref(false)
 const archive = ref(true)
 const saved = ref('')
-const players = computed(() => Math.max(1, status.value?.players_count ?? 1))
-const bufferMiB = computed(() =>
-  ((settings.value?.buffer_seconds ?? 0) * players.value * 48000 * 2 * 4 / 1048576).toFixed(1))
+const players = computed(() => status.value?.players_count ?? 0)
+const bufferKiB = computed(() =>
+  ((settings.value?.buffer_ms ?? 0) / 1000 * players.value * 48000 * 2 * 4 / 1024).toFixed(1))
 
 async function load() {
   error.value = ''
@@ -96,17 +96,23 @@ function reset() {
   <Card v-if="settings" title="Global settings">
     <template #icon><Settings2 class="text-primary" /></template>
     <form class="space-y-4" @submit.prevent="saveSettings" @input="saved = ''">
-      <div class="row flex-wrap">
-        Global buffer
-        <Slider label="Global buffer" :value="settings.buffer_seconds" :min="1" :max="120" :disabled="disabled"
-          @preview="settings.buffer_seconds = $event" />
-        <output class="tabular-nums">{{ settings.buffer_seconds }} s</output>
+      <label class="row">
+        <Switch :model-value="settings.buffer_ms != null" :disabled="disabled" aria-label="Override global buffer"
+          @update:model-value="settings.buffer_ms = $event ? 500 : null" />
+        Override global buffer
+      </label>
+      <div v-if="settings.buffer_ms != null" class="row flex-wrap">
+        <Slider label="Global buffer" :value="settings.buffer_ms" :min="10" :max="2000" :disabled="disabled"
+          @preview="settings.buffer_ms = $event" />
+        <output class="tabular-nums">{{ settings.buffer_ms }} ms</output>
       </div>
-      <p class="text-muted-foreground tabular-nums">
-        Pi 4 estimated buffer RAM: {{ bufferMiB }} MiB for {{ players }} {{ players === 1 ? 'player' : 'players' }}
-        at 48 kHz, stereo, 32-bit PCM.
+      <p v-if="settings.buffer_ms != null" class="text-muted-foreground tabular-nums">
+        Pi 4 estimated buffer RAM: {{ bufferKiB }} KiB if all {{ players }} {{ players === 1 ? 'player uses' : 'players use' }}
+        this buffer at 48 kHz, stereo, 32-bit PCM.
       </p>
-      <label class="row"><Switch v-model="settings.reset_sinks" :disabled="disabled" />Sink Reset (#281)</label>
+      <p v-else>Use the sendspin-cli default or inherited Basic Mode buffer.</p>
+      <p class="text-muted-foreground">Saving a buffer change restarts affected Advanced Mode players. Per-player overrides take priority.</p>
+      <label class="row"><Switch v-model="settings.reset_sinks" aria-label="Sink Reset" :disabled="disabled" />Sink Reset (#281)</label>
       <div class="grid gap-3 sm:grid-cols-2">
         <label>Base player port<input v-model.number="settings.base_player_port" class="field" type="number" min="1024" max="65535" required :disabled="disabled"></label>
         <label>Base source port<input v-model.number="settings.base_source_port" class="field" type="number" min="1024" max="65535" required :disabled="disabled"></label>
@@ -118,7 +124,7 @@ function reset() {
     <template #icon><Radio class="text-primary" /></template>
     <form class="space-y-4" @submit.prevent="saveMqtt" @input="saved = ''">
       <div class="row flex-wrap">
-        <label class="row"><Switch v-model="mqtt.enabled" :disabled="disabled" />Enable MQTT</label>
+        <label class="row"><Switch v-model="mqtt.enabled" aria-label="Enable MQTT" :disabled="disabled" />Enable MQTT</label>
         <Badge :label="mqttStatus?.status" />
         <label class="row"><Switch v-model="mqtt.use_tls" :disabled="disabled" />Use TLS</label>
       </div>

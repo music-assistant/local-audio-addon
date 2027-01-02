@@ -9,10 +9,23 @@ static bool in_range(const json& value, int low, int high) {
     return value.is_number_integer() && value.get<double>() >= low && value.get<double>() <= high;
 }
 
+std::optional<int> read_buffer_ms(const YAML::Node& config) {
+    auto value = config["buffer_ms"];
+    if (!value) {
+        // Only the first two whole-second values from the old UI fit the CLI range.
+        int seconds = config["buffer_seconds"].as<int>(0);
+        if (seconds == 1 || seconds == 2) return seconds * 1000;
+        return {};
+    }
+    if (value.IsNull()) return {};
+    int ms = value.as<int>();
+    if (ms < 10 || ms > 2000) throw std::runtime_error("Invalid buffer_ms: expected 10 to 2000");
+    return ms;
+}
+
 static bool valid(const json& values, bool mqtt) {
     if (!mqtt)
-        return in_range(values.at("buffer_seconds"), 1, 120) &&
-               in_range(values.at("base_player_port"), 1024, 65535) &&
+        return in_range(values.at("base_player_port"), 1024, 65535) &&
                in_range(values.at("base_source_port"), 1024, 65535) &&
                values.at("base_player_port") != values.at("base_source_port");
     auto& host = values.at("host").get_ref<const std::string&>();
@@ -36,7 +49,7 @@ boost::asio::awaitable<AudioResponse> settings_request(fs::path config, std::str
     if (!node.IsNull() && !node.IsMap()) co_return AudioResponse{503};
     if (!exists && !mqtt) node["advanced_mode"] = false;
 
-    json values = {{"buffer_seconds", 30}, {"reset_sinks", true},
+    json values = {{"reset_sinks", true},
                    {"base_player_port", 8928}, {"base_source_port", 8950}};
     if (mqtt) values = {{"enabled", false}, {"host", ""}, {"port", 1883}, {"username", ""},
                         {"password", ""}, {"use_tls", false}, {"discovery_prefix", "homeassistant"},
@@ -49,13 +62,22 @@ boost::asio::awaitable<AudioResponse> settings_request(fs::path config, std::str
         else if (value.is_number()) value = saved.as<int>();
         else value = saved.as<std::string>();
     }
+    if (!mqtt) {
+        auto ms = read_buffer_ms(node);
+        values["buffer_ms"] = ms ? json(*ms) : json(nullptr);
+    }
     if (update) {
         if (mqtt) update->erase("password_set");
         if (update->empty()) co_return AudioResponse{400};
         for (auto& [key, value] : update->items()) {
             if (!values.contains(key)) co_return AudioResponse{400};
             auto& old = values.at(key);
-            if (old.is_string()) {
+            if (key == "buffer_ms") {
+                if (!value.is_null() && !in_range(value, 10, 2000)) co_return AudioResponse{400};
+                node.remove("buffer_seconds");
+                if (value.is_null()) node.remove(key);
+                else node[key] = value.get<int>();
+            } else if (old.is_string()) {
                 if (!value.is_string()) co_return AudioResponse{400};
                 auto& text = value.get_ref<const std::string&>();
                 if (text.size() > 1024 || text.find_first_of("\r\n\0", 0, 3) != text.npos)

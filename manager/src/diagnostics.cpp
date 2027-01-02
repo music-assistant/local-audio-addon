@@ -46,7 +46,7 @@ static json configs(const fs::path& dir) {
                 json fields = json::object();
                 if (node.IsMap())
                     for (auto key : {"advanced_mode", "base_player_port", "base_source_port",
-                                     "buffer_seconds", "reset_sinks", "enabled", "host", "port",
+                                     "buffer_ms", "reset_sinks", "enabled", "host", "port",
                                      "use_tls", "discovery_prefix", "base_topic", "name", "id",
                                      "device", "format", "source", "auto_resume"}) {
                         auto value = node[key];
@@ -118,7 +118,7 @@ boost::asio::awaitable<std::string> Diagnostics::collect(size_t phase, const Con
             for (auto& p : players) {
                 json item = json::object();
                 for (auto key : {"id", "name", "state", "running", "connected", "streaming",
-                                 "codec", "sample_rate", "bit_depth", "channels", "output_delay_ms",
+                                 "codec", "sample_rate", "bit_depth", "channels", "buffer_ms", "output_delay_ms",
                                  "client_id", "server_id", "trust", "paired_servers", "port", "device"})
                     if (p.contains(key) && p[key].is_primitive()) item[key] = p[key];
                 stats.push_back(std::move(item));

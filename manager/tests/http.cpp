@@ -106,21 +106,68 @@ TEST_CASE_METHOD(Fixture, "Log download redacts credentials and clearing removes
 TEST_CASE_METHOD(Fixture, "Settings persist without promoting Basic or discarding advanced keys") {
     auto path = std::filesystem::path(data) / "advanced/config.yaml";
     auto put = [&](std::string body) { return get("/api/settings", false, http::verb::put, body); };
-    for (auto invalid : {R"({"buffer_seconds":-2})", R"({"reset_sinks":1})",
+    REQUIRE(json::parse(get("/api/settings").body()).at("buffer_ms").is_null());
+    for (auto invalid : {R"({"buffer_seconds":1})", R"({"reset_sinks":1})",
+                         R"({"buffer_ms":9})", R"({"buffer_ms":2001})", R"({"buffer_ms":10.5})",
                          R"({"base_source_port":65536})", R"({"base_player_port":22})",
                          R"({"advanced_mode":true})", R"({"base_source_port":8928})"})
         REQUIRE(put(invalid).result_int() == 400);
     REQUIRE_FALSE(std::filesystem::exists(path));
-    json settings = {{"buffer_seconds", 54}, {"reset_sinks", false},
+    json settings = {{"buffer_ms", 10}, {"reset_sinks", false},
                      {"base_player_port", 9000}, {"base_source_port", 9100}};
     REQUIRE(put(settings.dump()).result_int() == 200);
     REQUIRE_FALSE(manager::AtomicYaml::advanced(path));
     REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
     REQUIRE(json::parse(get("/api/settings").body()) == settings);
-    REQUIRE(put(R"({"buffer_seconds":44})").result_int() == 200);
+    REQUIRE(put(R"({"buffer_ms":2000})").result_int() == 200);
     REQUIRE(manager::AtomicYaml::advanced(path));
     REQUIRE(YAML::LoadFile(path)["base_player_port"].as<int>() == 9000);
-    REQUIRE(json::parse(get("/api/players/basic/stats").body())["buffer_seconds"] == 44);
+    REQUIRE(json::parse(get("/api/players/basic/stats").body())["buffer_ms"] == 2000);
+}
+
+TEST_CASE_METHOD(Fixture, "Changing buffer-ms restarts only inheriting players and preserves overrides") {
+    auto root = std::filesystem::path(data);
+    auto stats = [&](std::string id) { return json::parse(get("/api/players/" + id + "/stats").body()); };
+    auto conf = [&](std::string id) {
+        std::ifstream input(root / "run/players" / (id + ".conf"));
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    std::ofstream(root / "basic.conf") << "buffer-ms = 150\n";
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    REQUIRE(stats("basic")["buffer_ms"] == 150);
+    REQUIRE(get("/api/players", false, http::verb::post,
+                R"({"id":"desk","name":"Desk","buffer_ms":300})").result_int() == 201);
+    REQUIRE(get("/api/players", false, http::verb::post,
+                R"({"id":"hall","name":"Hall"})").result_int() == 201);
+    REQUIRE(conf("hall").find("buffer-ms") == std::string::npos);
+    auto basic = stats("basic"), desk = stats("desk"), hall = stats("hall");
+    REQUIRE(get("/api/settings", false, http::verb::put, R"({"buffer_ms":800})").result_int() == 200);
+    REQUIRE(stats("basic")["pid"] != basic["pid"]);
+    REQUIRE(stats("hall")["pid"] != hall["pid"]);
+    REQUIRE(stats("desk")["pid"] == desk["pid"]);
+    REQUIRE(conf("basic").find("buffer-ms = 800\n") != std::string::npos);
+    REQUIRE(conf("hall").find("buffer-ms = 800\n") != std::string::npos);
+    REQUIRE(conf("desk").find("buffer-ms = 300\n") != std::string::npos);
+    REQUIRE(stats("desk")["buffer_ms"] == 300);
+    manager::InstanceStore saved({.data = root});
+    REQUIRE(saved.load().at("desk").buffer_ms == 300);
+    REQUIRE(get("/api/settings", false, http::verb::put, R"({"buffer_ms":null})").result_int() == 200);
+    REQUIRE(conf("hall").find("buffer-ms") == std::string::npos);
+    REQUIRE(stats("hall").at("buffer_ms").is_null());
+    REQUIRE(conf("basic").find("buffer-ms = 150\n") != std::string::npos);
+    REQUIRE(get("/api/players/desk", false, http::verb::put, R"({"buffer_ms":9})").result_int() == 400);
+    REQUIRE(get("/api/players/desk", false, http::verb::put, R"({"buffer_ms":null})").result_int() == 200);
+    REQUIRE(conf("desk").find("buffer-ms") == std::string::npos);
+}
+
+TEST_CASE_METHOD(Fixture, "Only supported legacy seconds migrate to milliseconds") {
+    auto path = std::filesystem::path(data) / "advanced/config.yaml";
+    manager::AtomicYaml::write(path, YAML::Load("advanced_mode: false\nbuffer_seconds: 30"));
+    REQUIRE(json::parse(get("/api/settings").body()).at("buffer_ms").is_null());
+    manager::AtomicYaml::write(path, YAML::Load("advanced_mode: false\nbuffer_seconds: 1"));
+    REQUIRE(json::parse(get("/api/settings").body()).at("buffer_ms") == 1000);
+    REQUIRE(get("/api/settings", false, http::verb::put, R"({"buffer_ms":null})").result_int() == 200);
+    REQUIRE_FALSE(YAML::LoadFile(path)["buffer_seconds"].IsDefined());
 }
 
 TEST_CASE_METHOD(Fixture, "MQTT password survives masked and omitted updates") {

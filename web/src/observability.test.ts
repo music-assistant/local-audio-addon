@@ -7,7 +7,7 @@ import LogsView from './views/LogsView.vue'
 import PlayersView from './views/PlayersView.vue'
 import SettingsView from './views/SettingsView.vue'
 
-const settings = { buffer_seconds: 10, reset_sinks: false, base_player_port: 8928, base_source_port: 8950 }
+const settings = { buffer_ms: 500, reset_sinks: false, base_player_port: 8928, base_source_port: 8950 }
 const mqtt = {
   enabled: false, host: 'broker', port: 1883, username: 'user', password_set: true,
   use_tls: false, discovery_prefix: 'homeassistant', base_topic: 'audio',
@@ -38,7 +38,7 @@ beforeEach(() => {
   const responses: Record<string, unknown> = {
     logs: [log], settings, mqtt, 'mqtt/status': { status: 'disabled' }, devices: [],
     'players/desk/stats': {
-      ...player, codec: 'flac', bit_depth: 24, sample_rate: 48000, channels: 2, buffer_seconds: 12,
+      ...player, codec: 'flac', bit_depth: 24, sample_rate: 48000, channels: 2, buffer_ms: 120,
       output_delay_ms: 0, client_id: 'desk-client', server_id: 'home', trust: 'paired', paired_servers: 1,
     },
   }
@@ -162,30 +162,37 @@ it('fetches player stats only on demand and explains unavailable sync data', asy
   await click('Stats for Nerds')
   expect(fetch).toHaveBeenCalledWith(apiUrl('players/desk/stats'), undefined)
   const dialog = document.querySelector('[role=dialog]')!
-  for (const text of ['FLAC', '48 kHz', '24-bit', '2 ch', '12 s', '0 ms', 'desk-client', 'home',
+  for (const text of ['FLAC', '48 kHz', '24-bit', '2 ch', '120 ms', '0 ms', 'desk-client', 'home',
     'Connected', 'paired', 'requires sendspin-cli update']) expect(dialog.textContent).toContain(text)
 })
 
 it('estimates Pi 4 RAM live, validates ports and saves the global buffer and sink reset', async () => {
   const wrapper = await render(SettingsView)
-  expect(wrapper.text()).toContain('7.3 MiB')
+  expect(wrapper.text()).toContain('375.0 KiB')
+  await wrapper.get('[role=slider]').trigger('keydown', { key: 'Home' })
+  expect(wrapper.text()).toContain('10 ms')
+  expect(wrapper.text()).toContain('7.5 KiB')
   await wrapper.get('[role=slider]').trigger('keydown', { key: 'End' })
-  expect(wrapper.text()).toContain('87.9 MiB')
-  await wrapper.get('[role=switch]').trigger('click')
+  expect(wrapper.text()).toContain('1500.0 KiB')
+  await wrapper.get('[aria-label="Sink Reset"]').trigger('click')
   const port = wrapper.get('input[type=number]')
   await port.setValue('8950')
   await click('Save settings')
   expect(wrapper.text()).toContain('ports must be different')
   await port.setValue('8990')
   await click('Save settings')
-  sent('settings', { ...settings, buffer_seconds: 120, reset_sinks: true, base_player_port: 8990 })
+  sent('settings', { ...settings, buffer_ms: 2000, reset_sinks: true, base_player_port: 8990 })
+  await wrapper.get('[aria-label="Override global buffer"]').trigger('click')
+  expect(wrapper.text()).toContain('sendspin-cli default')
+  await click('Save settings')
+  sent('settings', { ...settings, buffer_ms: null, reset_sinks: true, base_player_port: 8990 })
 })
 
 it('preserves stored MQTT credentials unless replaced and updates status', async () => {
   const wrapper = await render(SettingsView)
   const password = wrapper.get('input[type=password]')
   expect(password.attributes('placeholder')).toContain('Leave blank')
-  await wrapper.findAll('[role=switch]')[1].trigger('click')
+  await wrapper.get('[aria-label="Enable MQTT"]').trigger('click')
   await click('Save MQTT')
   const { password_set, ...fields } = mqtt
   sent('mqtt', { ...fields, enabled: true })
@@ -211,7 +218,7 @@ it('blocks settings and MQTT changes even on direct form submission in read-only
   for (const label of ['Save settings', 'Save MQTT', 'Reset to Basic Mode']) expect(button(label).disabled).toBe(true)
   for (const field of wrapper.findAll('input, [role=switch]')) expect(field.attributes('disabled')).toBeDefined()
   await wrapper.get('[role=slider]').trigger('keydown', { key: 'End' })
-  expect(wrapper.text()).toContain('7.3 MiB')
+  expect(wrapper.text()).toContain('375.0 KiB')
   for (const form of wrapper.findAll('form')) await form.trigger('submit')
   expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init)).toBe(true)
 })
