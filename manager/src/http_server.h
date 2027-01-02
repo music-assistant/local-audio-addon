@@ -19,6 +19,7 @@ public:
     HttpServer(boost::asio::io_context& io, ConfigPaths config, std::shared_ptr<LogStore> logs,
                std::shared_ptr<ProcessSupervisor> supervisor = {});
     ~HttpServer();
+    void shutdown_triggers() { advanced_.shutdown_triggers(); }
     uint16_t port() const { return acceptor_.local_endpoint().port(); }
     bool basic_mode() const { return advanced_.mode() == "basic"; }
     nlohmann::json status() const;

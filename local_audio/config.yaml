@@ -28,6 +28,10 @@ panel_icon: mdi:speaker-multiple
 # gives this app its own Audio selector, which is how a user points it at a USB
 # DAC.
 audio: true
+usb: true
+uart: true
+gpio: true
+udev: true
 # The config folder of this app, mapped over /run/sendspin-cli/socket, where the
 # player keeps its control socket (control.sock). The socket is then in this
 # app's folder on the host instead of inside the container alone, so another app

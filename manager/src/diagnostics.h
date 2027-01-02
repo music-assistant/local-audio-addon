@@ -14,6 +14,7 @@ struct Diagnostics {
     int64_t uptime;
     AudioSnapshot audio;
     nlohmann::json bundle;
+    nlohmann::json triggers;
     boost::asio::awaitable<std::string> collect(size_t phase, const ConfigPaths&, std::optional<AudioApi>&);
 };
 }

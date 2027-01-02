@@ -1,6 +1,7 @@
 #pragma once
 #include "instances.h"
 #include "trigger_events.h"
+#include "triggers/engine.h"
 
 namespace manager {
 class Advanced {
@@ -8,6 +9,7 @@ public:
     Advanced(boost::asio::io_context&, const ConfigPaths&, ProcessSupervisor&,
              boost::asio::thread_pool&, std::optional<AudioApi>&, std::shared_ptr<LogStore>);
     ~Advanced();
+    void shutdown_triggers();
     void start(std::function<void()> progress);
     void changed(bool hardware = false);
     void on_trigger(TriggerEvents::Callback callback) { trigger_ = std::move(callback); }
@@ -15,6 +17,10 @@ public:
                                                  std::string query, std::string body);
     nlohmann::json startup() const { return phases_; }
     nlohmann::json players(bool sources = false) const;
+    const nlohmann::json& trigger_state() const { return trigger_state_; }
+    bool triggers_ready() const { return triggers_ready_; }
+    const std::string& trigger_error() const { return trigger_error_; }
+    boost::asio::awaitable<void> remove_sink(std::string name);
     std::string_view mode() const {
         if (!startup_error_.empty()) return "error";
         return active_ ? "advanced" : "basic";
@@ -29,6 +35,11 @@ private:
     boost::asio::awaitable<AudioResponse> mutate(std::string method, std::string path,
                                                 const nlohmann::json& body);
     void launch(Instance&);
+    void playback(const std::string& id, bool playing);
+    boost::asio::awaitable<void> trigger_lifecycle(bool start);
+    boost::asio::awaitable<void> start_triggers();
+    boost::asio::awaitable<AudioResponse> trigger_request(std::string method, std::string path,
+                                                         std::string body, bool ingress);
     void status(const std::string& id, const PlayerStatusKv&);
     void release();
     void failure(std::exception_ptr error, const std::string& id = "manager");
@@ -48,5 +59,10 @@ private:
     std::shared_ptr<TriggerEvents> events_;
     TriggerEvents::Callback trigger_;
     std::function<void()> progress_;
+    boost::asio::thread_pool relay_worker_{1};
+    triggers::Engine relays_;
+    nlohmann::json trigger_state_ = {{"enabled", false}, {"boards", nlohmann::json::array()}};
+    bool triggers_ready_{};
+    std::string trigger_error_;
 };
 }

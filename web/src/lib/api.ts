@@ -31,7 +31,49 @@ export interface Status {
   uptime_seconds: number
   rss_bytes: number
   read_only: boolean
+  triggers?: TriggerState<TriggerLiveChannel>
+  triggers_ready?: boolean
+  trigger_error?: string
 }
+
+export interface TriggerDevice {
+  id: string
+  type: 'ftdi' | 'hid' | 'modbus' | 'lcus' | 'gpio' | 'virtual' | 'ch340'
+  name: string
+  channel_count: number
+  is_port_based: boolean
+}
+
+export interface TriggerLiveChannel {
+  power: boolean
+  override: boolean
+  scheduled_off_time: number | null
+}
+
+export interface TriggerSettings {
+  custom_sink_names: string[]
+  on_delay_seconds: number
+  off_delay_seconds: number
+  webhook_on_url?: string
+  webhook_off_url?: string
+}
+
+export type TriggerChannel = TriggerSettings & TriggerLiveChannel
+export type TriggerBehavior = 'AllOff' | 'AllOn' | 'NoChange'
+
+export interface TriggerBoard<T = TriggerChannel> extends TriggerDevice {
+  connected: boolean
+  startup_behavior: TriggerBehavior
+  shutdown_behavior: TriggerBehavior
+  channels: T[]
+}
+
+export interface TriggerState<T = TriggerChannel> {
+  enabled: boolean
+  boards: TriggerBoard<T>[]
+}
+
+export type TriggerMutation = (path: string, body?: object, method?: 'POST' | 'PUT' | 'DELETE') => Promise<boolean>
 
 export interface Device {
   key: string

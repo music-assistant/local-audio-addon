@@ -79,6 +79,89 @@ struct HttpFixture {
 using Fixture = HttpFixture<true>;
 using Standalone = HttpFixture<false>;
 
+TEST_CASE_METHOD(Fixture, "Broken trigger configuration does not abort player startup") {
+    auto root = std::filesystem::path(data);
+    std::ofstream(root / "basic.conf") << "name = Lounge\n";
+    std::filesystem::create_directories(root / "advanced");
+    std::ofstream(root / "advanced/triggers.yaml") << "boards: [https://private.example/token";
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    auto status = json::parse(get("/api/status").body());
+    REQUIRE(status["startup"].back() == "mqtt");
+    REQUIRE(status["triggers_ready"] == false);
+    REQUIRE(status["trigger_error"].get<std::string>().find("triggers.yaml") != std::string::npos);
+    REQUIRE(json::parse(get("/api/players").body()).front()["running"] == true);
+    auto response = get("/api/triggers");
+    REQUIRE(response.result_int() == 503);
+    REQUIRE(json::parse(response.body())["error"] == status["trigger_error"]);
+    REQUIRE(get("/api/logs").body().find("private.example") == std::string::npos);
+    REQUIRE(get("/api/mode/reset", false, http::verb::post).result_int() == 200);
+}
+
+TEST_CASE_METHOD(Standalone, "All relay mutations require ingress") {
+    for (auto path : {"/api/triggers/enabled", "/api/triggers/boards/VIRTUAL:12345678",
+                      "/api/triggers/boards/VIRTUAL:12345678/1/override"})
+        REQUIRE(get(path, false, http::verb::put, "{}").result_int() == 403);
+    for (auto path : {"/api/triggers/boards", "/api/triggers/boards/VIRTUAL:12345678/reconnect",
+                      "/api/triggers/boards/VIRTUAL:12345678/1/test"})
+        REQUIRE(get(path, false, http::verb::post, "{}").result_int() == 403);
+    REQUIRE(get("/api/triggers/boards/VIRTUAL:12345678", false, http::verb::delete_).result_int() == 403);
+}
+
+TEST_CASE_METHOD(Fixture, "Trigger API drives mock boards without publishing webhook secrets") {
+    std::ofstream(std::filesystem::path(data) / "basic.conf") << "name = Lounge\n";
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    REQUIRE(get("/api/triggers/enabled", false, http::verb::put, R"({"enabled":true})").result_int() == 200);
+    auto added = get("/api/triggers/boards", false, http::verb::post,
+        R"({"type":"virtual","channel_count":1,"channels":[{"webhook_on_url":"https://user:secret@example.org/key?token=private"}]})");
+    REQUIRE(added.result_int() == 200);
+    auto id = json::parse(added.body())["boards"][0]["id"].get<std::string>();
+    id.replace(id.find(':'), 1, "%3A");
+    auto path = "/api/triggers/boards/" + id;
+    REQUIRE(get(path + "/1/test", false, http::verb::post, R"({"on":true})").result_int() == 200);
+    auto status = get("/api/status").body();
+    REQUIRE(json::parse(status)["triggers"]["boards"][0]["channels"][0]["power"] == true);
+    REQUIRE(status.find("secret") == std::string::npos);
+    REQUIRE(status.find("private") == std::string::npos);
+    auto diagnostics = get("/api/diagnostics/download").body();
+    REQUIRE(json::parse(diagnostics)["triggers"]["boards"][0]["type"] == "virtual");
+    REQUIRE(diagnostics.find("example.org") == std::string::npos);
+    REQUIRE(get(path, false, http::verb::delete_).result_int() == 200);
+    REQUIRE(get("/api/mode/reset", false, http::verb::post).result_int() == 200);
+}
+
+TEST_CASE_METHOD(Fixture, "Playback datagrams drive timers and sink deletion removes the mapping") {
+    auto root = std::filesystem::path(data);
+    std::ofstream(root / "basic.conf") << "name = Lounge\noutput = pulse:desk\n";
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    auto master = json::parse(get("/api/devices").body()).back()["sink"]["name"];
+    json sink{{"name", "desk"}, {"master_sink", master}, {"master_channel_map", {"rear-left"}}};
+    REQUIRE(get("/api/sinks/remap", false, http::verb::post, sink.dump()).result_int() == 200);
+    auto ready = [&] {
+        for (int i = 0; i < 100; ++i) {
+            if (get("/api/triggers/enabled", false, http::verb::put, R"({"enabled":true})").result_int() == 200)
+                return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    REQUIRE(ready());
+    REQUIRE(get("/api/triggers/boards", false, http::verb::post,
+        R"({"type":"virtual","channel_count":1,"channels":[{"custom_sink_names":["desk"],"on_delay_seconds":0.1,"off_delay_seconds":0}]})").result_int() == 200);
+    auto channel = [&] { return json::parse(get("/api/triggers").body())["boards"][0]["channels"][0]; };
+    auto event = [&](std::string action, bool expected) {
+        manager::TriggerEvents::send(root / "run/trigger-events.sock", "basic", action);
+        for (int i = 0; i < 100; ++i) {
+            if (channel()["power"] == expected) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    REQUIRE(event("start", true));
+    REQUIRE(event("stop", false));
+    REQUIRE(get("/api/sinks/desk", false, http::verb::delete_).result_int() == 200);
+    REQUIRE(channel()["custom_sink_names"].empty());
+}
+
 TEST_CASE_METHOD(Standalone, "Observability and settings mutations require ingress") {
     for (auto path : {"/api/settings", "/api/mqtt"}) {
         REQUIRE(get(path).result_int() == 200);
