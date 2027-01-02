@@ -1838,6 +1838,9 @@ check_standalone_manager() {
     done
     code=$("${http[@]}" -X DELETE -o /dev/null -w '%{http_code}' "$url/logs")
     [ "$code" = 401 ] || fail "unauthorized log clear returned $code"
+    code=$(printf 'Authorization: Bearer %s\n' "$WEB_ADMIN_TOKEN" |
+        "${http[@]}" -H @- -o /dev/null -w '%{http_code}' "$url/sinks/import/scan")
+    [ "$code" = 404 ] || fail "unmounted default.pa scan returned $code"
     printf 'Authorization: Bearer %s\n' "$WEB_ADMIN_TOKEN" |
         "${http[@]}" -f -H @- -X DELETE "$url/logs" >/dev/null || fail 'authorized log clear failed'
     [ "$(docker exec "$PLAYER" stat -c %a /run/sendspin-cli/web-admin-token)" = 600 ] ||

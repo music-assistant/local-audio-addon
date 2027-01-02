@@ -175,7 +175,7 @@ RUN apt-get update \
         libyaml-cpp0.8 \
         pulseaudio \
         pulseaudio-utils \
-    && rm -f /etc/alsa/conf.d/99-pulse.conf /etc/pulse/client.conf.d/01-enable-autospawn.conf \
+    && rm -f /etc/alsa/conf.d/99-pulse.conf /etc/pulse/client.conf.d/01-enable-autospawn.conf /etc/pulse/default.pa \
     && rm -rf /var/lib/apt/lists/*
 
 # The base image sets this too, but the s6-overlay default is to carry on: the
