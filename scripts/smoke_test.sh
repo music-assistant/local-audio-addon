@@ -1035,6 +1035,35 @@ unload_apparmor_profile() {
 # The checks
 # ==============================================================================
 
+assert_web_asset() {
+    local container=$1 url=$2 type=$3 body=$4 result
+    # Keep the decompressed body on the host and capture curl's response metadata separately.
+    result=$(docker exec "$container" curl -sS --max-time 5 --noproxy '*' \
+        --compressed -H 'Accept-Encoding: gzip' \
+        -w '%{stderr}%{http_code} %{content_type} %header{content-encoding}' \
+        "$url" 2>&1 >"$body") || fail "could not fetch $url: $result"
+    [ "$result" = "200 $type gzip" ] || fail "expected 200 $type gzip for $url, got $result"
+    [ -s "$body" ] || fail "empty response from $url"
+}
+
+assert_webview() {
+    local container=$1 base=$2 page="$WORK_DIR/index.html" asset pattern type code
+    assert_web_asset "$container" "$base/" 'text/html; charset=utf-8' "$page"
+    for asset in js css svg; do
+        case "$asset" in
+            js)  pattern='src="(\./assets/[^"]+\.js)"'; type=application/javascript ;;
+            css) pattern='href="(\./assets/[^"]+\.css)"'; type=text/css ;;
+            svg) pattern='href="(\./favicon\.svg)"'; type=image/svg+xml ;;
+        esac
+        [[ $(<"$page") =~ $pattern ]] || fail "missing relative $asset reference in the webview"
+        assert_web_asset "$container" "$base/${BASH_REMATCH[1]#./}" "$type" "$WORK_DIR/webview.$asset"
+    done
+    code=$(docker exec "$container" curl -sS --max-time 3 --noproxy '*' \
+        -o /dev/null -w '%{http_code}' "$base/assets/missing.js")
+    [ "$code" = 404 ] || fail "expected 404 for missing webview asset, got $code"
+    pass 'the embedded webview serves its compressed script, stylesheet and favicon'
+}
+
 assert_manager() {
     local container=$1 client_id=$2 port=${3:-8096} url code
     local -a curl=(docker exec "$container" curl -sS --max-time 3 --noproxy '*')
@@ -1043,6 +1072,7 @@ assert_manager() {
     url="http://127.0.0.1:$port/api"
     code=$("${curl[@]}" -o /dev/null -w '%{http_code}' "$url/health")
     [ "$code" = 200 ] || fail "manager health returned $code"
+    assert_webview "$container" "${url%/api}"
     "${curl[@]}" -f "$url/status" | docker exec -i "$container" jq -e '.mode == "basic"' >/dev/null ||
         fail 'manager did not report basic mode'
     if [ "$MODE" = addon ]; then

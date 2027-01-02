@@ -1,2 +1,4 @@
 __pycache__/
 /manager/build/
+/web/node_modules/
+/web/dist/

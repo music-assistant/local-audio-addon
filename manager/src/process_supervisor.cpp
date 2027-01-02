@@ -231,6 +231,7 @@ json ProcessSupervisor::players() const {
     for (auto& [id, child] : children_) {
         auto item = child->status.json();
         item["id"] = id;
+        if (child->spec.port) item["port"] = *child->spec.port;
         if (child->status.name.empty()) item["name"] = child->spec.name;
         item["running"] = child->pid != 0;
         item["pid"] = child->pid;

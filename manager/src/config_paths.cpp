@@ -48,6 +48,7 @@ ConfigPaths ConfigPaths::parse(int argc, char** argv) {
         else if (arg == "--run-dir") config.run = argv[i];
         else if (arg == "--basic-player-bin") basic.executable = argv[i];
         else if (arg == "--basic-conf") config.basic_conf = argv[i];
+        else if (arg == "--basic-port") basic.port = parse_port(argv[i]);
         else if (arg == "--basic-state-dir") basic.state_dir = argv[i];
         else if (arg == "--basic-control-socket") basic.control_socket = argv[i];
         else if (arg == "--basic-uid") basic.uid = parse_number<uid_t>(argv[i]);

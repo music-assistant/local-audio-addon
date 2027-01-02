@@ -2,3 +2,6 @@
 !rootfs
 !manager
 manager/build
+!web
+web/node_modules
+web/dist

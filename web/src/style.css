@@ -1,0 +1,62 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --background: #181818;
+  --card: #232323;
+  --muted: #2d2d2d;
+  --border: #3d3d3d;
+  --subtle: rgba(255, 255, 255, 0.08);
+  --strip: rgba(255, 255, 255, 0.03);
+  --foreground: #fff;
+  --secondary-text: #a0a0a0;
+  --accent-text: #03a9f4;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --background: #f5f5f5;
+  --card: #fff;
+  --muted: #e7e7e7;
+  --border: #d4d4d4;
+  --subtle: rgba(0, 0, 0, 0.08);
+  --strip: rgba(0, 0, 0, 0.03);
+  --foreground: #111;
+  --secondary-text: #666;
+  --accent-text: #006c9f;
+}
+
+@theme inline {
+  --font-sans: Roboto, system-ui, sans-serif;
+  --color-background: var(--background);
+  --color-card: var(--card);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-subtle: var(--subtle);
+  --color-strip: var(--strip);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--secondary-text);
+  --color-primary: #03a9f4;
+  --color-accent-text: var(--accent-text);
+  --color-soft: rgba(3, 169, 244, 0.14);
+}
+
+@layer base {
+  * { @apply border-border; }
+  body { @apply bg-background text-foreground text-sm tabular-nums; }
+  button:not(:disabled), summary, select { cursor: pointer; }
+  :focus-visible { @apply outline-2 outline-offset-2 outline-primary; }
+  h1, h2, h3 { @apply font-semibold tracking-tight; }
+  h1, h2 { @apply text-lg; }
+  code, pre { @apply whitespace-pre-wrap break-all font-mono text-xs; }
+  svg { @apply size-5 shrink-0; }
+}
+
+@layer components {
+  .caption { @apply text-xs font-semibold tracking-widest uppercase text-muted-foreground; }
+  .notice { @apply rounded-xl bg-soft p-4 text-accent-text; }
+  .empty { @apply p-5 text-center text-muted-foreground; }
+  .grid-cards { @apply grid gap-4 xl:grid-cols-2; }
+  .row { @apply flex items-center gap-3; }
+  .icon { @apply grid size-11 shrink-0 place-items-center rounded-xl bg-soft text-accent-text; }
+}
