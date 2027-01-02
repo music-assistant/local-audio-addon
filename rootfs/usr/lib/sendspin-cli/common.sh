@@ -11,6 +11,8 @@ else
 fi
 
 readonly SENDSPIN_RUN_DIR=/run/sendspin-cli
+readonly WEB_TOKEN_FILE="${SENDSPIN_RUN_DIR}/web-admin-token"
+readonly BUNDLED_PULSE_SOCKET=/run/pulse/native
 readonly SENDSPIN_CONF=/run/sendspin-cli/sendspin-cli.conf
 readonly SENDSPIN_OPTIONS_CACHE=/run/sendspin-cli/options.json
 readonly SENDSPIN_STATE_DIR=/data/state
@@ -29,6 +31,72 @@ readonly LOCAL_PAIRING_DEFAULT_PORT=8929
 
 sendspin::log() {
     printf '%s\n' "$*" >&2
+}
+
+sendspin::prepare_web_token() {
+    # with-contenv would otherwise re-export the secret to every longrun.
+    export -n WEB_ADMIN_TOKEN
+    if [ -n "${WEB_ADMIN_TOKEN:-}" ]; then
+        rm -f /run/s6/container_environment/WEB_ADMIN_TOKEN
+    fi
+    if [ -z "${SUPERVISOR_TOKEN:-}" ]; then
+        rm -f "${WEB_TOKEN_FILE}"
+        if [ -n "${WEB_ADMIN_TOKEN:-}" ]; then
+            if [[ ${WEB_ADMIN_TOKEN} == *[$'\r\n']* ]]; then
+                sendspin::log 'WEB_ADMIN_TOKEN must be a single line.'
+                exit 1
+            fi
+            install -m 600 /dev/null "${WEB_TOKEN_FILE}"
+            printf '%s' "${WEB_ADMIN_TOKEN}" > "${WEB_TOKEN_FILE}"
+        fi
+    fi
+    unset WEB_ADMIN_TOKEN
+}
+
+sendspin::standalone_pulse() {
+    # Existing Compose files only specify PULSE_SERVER.
+    if [ -z "${PULSE_MODE:-}" ]; then
+        PULSE_MODE=none
+        [ -z "${PULSE_SERVER:-}" ] || PULSE_MODE=host
+    fi
+    case ${PULSE_MODE} in
+        none) unset PULSE_SERVER ;;
+        host)
+            if [ -z "${PULSE_SERVER:-}" ]; then
+                sendspin::log 'PULSE_MODE=host requires PULSE_SERVER.'
+                exit 1
+            fi
+            ;;
+        bundled)
+            # Neither replace nor connect to a socket left mounted from host mode.
+            case $(sendspin::mount_point_of "${BUNDLED_PULSE_SOCKET}") in
+                /run/pulse | /run/pulse/native)
+                    sendspin::log 'Remove the host PulseAudio mount before using PULSE_MODE=bundled.'
+                    exit 1
+                    ;;
+            esac
+            : "${PA_SAMPLE_RATE:=48000}"
+            : "${PA_SAMPLE_FORMAT:=s24le}"
+            if [[ ! ${PA_SAMPLE_RATE} =~ ^[1-9][0-9]{3,5}$ ]] ||
+                ((PA_SAMPLE_RATE < 8000 || PA_SAMPLE_RATE > 384000)); then
+                sendspin::log 'PA_SAMPLE_RATE must be a whole number from 8000 to 384000 Hz.'
+                exit 1
+            fi
+            case ${PA_SAMPLE_FORMAT} in
+                s16le | s24le | s24-32le | s32le | float32le) ;;
+                *)
+                    sendspin::log 'PA_SAMPLE_FORMAT must be s16le, s24le, s24-32le, s32le or float32le.'
+                    exit 1
+                    ;;
+            esac
+            export PULSE_SERVER="unix:${BUNDLED_PULSE_SOCKET}"
+            : "${SENDSPIN_OUTPUT:=pulse}"
+            ;;
+        *)
+            sendspin::log 'PULSE_MODE must be none, host or bundled.'
+            exit 1
+            ;;
+    esac
 }
 
 # Populate SENDSPIN_NAME, SENDSPIN_OUTPUT, SENDSPIN_LOG_LEVEL, SENDSPIN_SERVER,
@@ -143,6 +211,7 @@ sendspin::read_options() {
         WEB_HOST=0.0.0.0
     else
         : "${WEB_HOST:=127.0.0.1}"
+        sendspin::standalone_pulse
     fi
 
     # A fixed name rather than the host's: `homeassistant` said nothing about
@@ -537,8 +606,6 @@ sendspin::bus_dir_is_mounted() {
 # 5353 or a player that runs but is never discovered.
 sendspin::decide_daemons() {
     sendspin::read_options --refresh
-
-    mkdir -p "${SENDSPIN_RUN_DIR}"
 
     sendspin::clear_stale_bus_socket
 

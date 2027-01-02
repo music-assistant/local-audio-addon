@@ -103,7 +103,7 @@ RUN npm run build
 FROM ${BUILD_FROM} AS manager-build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        build-essential cmake libboost-dev libpulse-dev pkg-config \
+        build-essential cmake libboost-dev libpulse-dev libssl-dev pkg-config \
         libftdi1-dev libusb-1.0-0-dev libhidapi-dev libcurl4-openssl-dev \
         libyaml-cpp-dev nlohmann-json3-dev zlib1g-dev libmosquitto-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -122,12 +122,10 @@ LABEL \
     org.opencontainers.image.version="${SENDSPIN_CLI_REF}" \
     org.opencontainers.image.licenses="Apache-2.0"
 
-# libasound2-plugins is deliberately absent: the app plays to Home Assistant's
-# PulseAudio through the native `pulse` backend rather than ALSA's pulse plugin
-# (avoiding the plugin's sync-timing and poll-pipe issues), and on Debian Trixie
-# libasound2-plugins pulls in libavcodec61 plus video/graphics codecs (~50-70 MB)
-# for its a52 plugin. libstdc++6 is already present in any image with apt, but
-# the player links it, so it is named rather than inherited.
+# Only standalone bundled mode starts pulseaudio. Home Assistant still uses
+# its own server through the native `pulse` backend, not ALSA's pulse plugin.
+# Remove Debian's server-package overrides so installing the daemon neither
+# redirects ALSA's default PCM nor enables per-user daemon autospawn.
 #
 # pulseaudio-utils brings both `pactl` (which sendspin-init uses to read the
 # selected sink's level and warn if it is silent, without needing a Supervisor
@@ -172,9 +170,12 @@ RUN apt-get update \
         libftdi1-2 libhidapi-hidraw0 libcurl4t64 ca-certificates libmosquitto1 \
         libavahi-compat-libdnssd1 \
         libpipewire-0.3-0t64 \
+        libssl3t64 \
         libstdc++6 \
         libyaml-cpp0.8 \
+        pulseaudio \
         pulseaudio-utils \
+    && rm -f /etc/alsa/conf.d/99-pulse.conf /etc/pulse/client.conf.d/01-enable-autospawn.conf \
     && rm -rf /var/lib/apt/lists/*
 
 # The base image sets this too, but the s6-overlay default is to carry on: the
@@ -188,7 +189,8 @@ ENV S6_BEHAVIOUR_IF_STAGE2_FAILS=2
 # Raising `timeout` instead would buy silence rather than a clean stop, and the
 # add-on would still be sitting there not shutting down.
 #
-# The three longruns come down in sequence, each bounded by its own
+# PulseAudio stops alongside Avahi, so the longest chain is still three
+# longruns in sequence, each bounded by its own
 # `timeout-kill` of 2000ms, and this is what bounds the tail after them: 3 * 2000
 # + 2000 = 8s worst case, measured at 8.2s with all three deliberately wedged.
 #

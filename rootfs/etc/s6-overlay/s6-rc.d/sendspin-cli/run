@@ -3,8 +3,33 @@ set -euo pipefail
 
 source /usr/lib/sendspin-cli/common.sh
 
+unset WEB_ADMIN_TOKEN
 sendspin::read_options
 manager_port=$(sendspin::manager_port)
+
+web_args=()
+if [ -z "${SUPERVISOR_TOKEN:-}" ]; then
+    if [ -s "${WEB_TOKEN_FILE}" ]; then
+        web_args+=(--web-token-file "${WEB_TOKEN_FILE}")
+    elif [ "${WEB_ALLOW_LOCAL_ADMIN:-false}" = true ]; then
+        if [[ ${WEB_HOST} != 127.0.0.1 && ${WEB_HOST} != ::1 ]]; then
+            sendspin::log 'WEB_ALLOW_LOCAL_ADMIN=true requires WEB_HOST=127.0.0.1 or ::1 unless WEB_ADMIN_TOKEN is set.'
+            exit 1
+        fi
+        web_args+=(--allow-local-admin)
+    elif [ "${WEB_ALLOW_LOCAL_ADMIN:-false}" != false ]; then
+        sendspin::log 'WEB_ALLOW_LOCAL_ADMIN must be true or false.'
+        exit 1
+    fi
+
+    if [ "${PULSE_MODE}" = bundled ]; then
+        sendspin::wait_for_socket "${BUNDLED_PULSE_SOCKET}"
+        if ! timeout 3 pactl info > /dev/null; then
+            sendspin::log 'Bundled PulseAudio did not become ready.'
+            exit 1
+        fi
+    fi
+fi
 
 sendspin::warn_if_output_changed_meaning
 
@@ -112,7 +137,7 @@ manager_args=(
 if [ -n "${SUPERVISOR_TOKEN:-}" ]; then
     manager_args+=(--ingress-only)
 else
-    manager_args+=(--optional-http)
+    manager_args+=(--optional-http "${web_args[@]}")
 fi
 if [ -n "${SENDSPIN_USER_ID}" ]; then
     uid=$((10#${SENDSPIN_USER_ID}))
@@ -123,5 +148,5 @@ if [ -n "${SENDSPIN_USER_ID}" ]; then
         --basic-groups "${groups}" --basic-home "${SENDSPIN_USER_HOME}")
 fi
 
-unset SUPERVISOR_TOKEN WEB_HOST WEB_PORT
+unset SUPERVISOR_TOKEN WEB_HOST WEB_PORT WEB_ALLOW_LOCAL_ADMIN
 exec /usr/bin/local-audio-manager "${manager_args[@]}"

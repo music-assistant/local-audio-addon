@@ -1,0 +1,53 @@
+#!/command/with-contenv bash
+set -euo pipefail
+
+if [ -n "${SUPERVISOR_TOKEN:-}" ] || [ "${PULSE_MODE:-}" != bundled ]; then
+    exec /command/s6-pause
+fi
+
+source /usr/lib/sendspin-cli/common.sh
+sendspin::standalone_pulse
+unset PULSE_SERVER
+
+# The system daemon drops privileges to pulse. Device GIDs come from the host,
+# not necessarily the audio group in /etc/group in this image.
+groups=$(sendspin::player_groups)
+for gid in ${groups//,/ }; do
+    if ! getent group "${gid}" > /dev/null; then
+        groupadd -g "${gid}" "pulse-device-${gid}"
+    fi
+done
+usermod -aG "${groups}" pulse
+
+mkdir -p /etc/pulse/daemon.conf.d
+cat > /etc/pulse/daemon.conf.d/99-local-audio.conf <<EOF
+avoid-resampling = yes
+flat-volumes = no
+enable-shm = no
+default-sample-rate = ${PA_SAMPLE_RATE}
+default-sample-format = ${PA_SAMPLE_FORMAT}
+EOF
+
+# Docker exposes device nodes but normally no udev database. In that case
+# load one card per ALSA control device, tolerating missing or busy hardware.
+script="${SENDSPIN_RUN_DIR}/bundled.pa"
+{
+    echo '.nofail'
+    if compgen -G '/run/udev/data/c116:*' > /dev/null; then
+        echo 'load-module module-udev-detect'
+    else
+        for card in /dev/snd/controlC[0-9]*; do
+            [ -c "${card}" ] || continue
+            printf 'load-module module-alsa-card device_id=%s\n' "${card##*controlC}"
+        done
+    fi
+    echo 'load-module module-always-sink'
+    echo 'load-module module-suspend-on-idle'
+    echo '.fail'
+    # Only a private Unix socket; the manager and optional non-root player
+    # have different UIDs and no shared PulseAudio cookie.
+    printf 'load-module module-native-protocol-unix socket=%s auth-anonymous=1\n' "${BUNDLED_PULSE_SOCKET}"
+} > "${script}"
+
+exec pulseaudio --system --disallow-exit --exit-idle-time=-1 \
+    --daemonize=no --log-target=stderr --use-pid-file=no -n -F "${script}"
