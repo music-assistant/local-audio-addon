@@ -1,0 +1,114 @@
+export interface Player {
+  id: string
+  name: string
+  running: boolean
+  connected: boolean
+  streaming: boolean
+  state?: string
+  output?: string
+  port?: number
+  codec?: string
+  sample_rate?: number | null
+  bit_depth?: number | null
+  channels?: number | null
+  output_delay_ms?: number | null
+  player_volume?: number | null
+  player_muted?: boolean
+  title?: string
+  artist?: string
+  album?: string
+}
+
+export interface Status {
+  mode: 'basic' | 'advanced'
+  basic_player: Pick<Player, 'running' | 'connected'> | null
+  players_count: number
+  uptime_seconds: number
+  rss_bytes: number
+  read_only: boolean
+}
+
+export interface Device {
+  key: string
+  hidden: boolean
+  bus_type: string
+  description: string
+  alias: string
+  capabilities: { rates: number[], bit_depths: number[], channels: number, inferred: boolean }
+  sink: { name: string, channel_map: string[], state: string }
+}
+
+export interface SoundCard {
+  key: string
+  bus_type: string
+  boot_muted: string
+  muted: boolean
+  max_volume: number
+  display_name: string
+  active_profile: string
+  profiles: { name: string, description: string, available: boolean }[]
+}
+
+export interface CustomSink {
+  name: string
+  description: string
+  type: 'remap' | 'combine'
+  loaded: boolean
+  volume: number
+  live_volume?: number | null
+  channel_map: string[]
+  master_sink?: string
+  master_channel_map?: string[]
+  remix?: boolean
+  slaves?: string[]
+}
+
+export interface SinkList {
+  sinks: CustomSink[]
+  available_pairs: Record<string, string[]>
+}
+
+export interface LogEntry {
+  timestamp: string
+  category: string
+  level: string
+  source: string
+  message: string
+}
+
+export function apiUrl(path: string) {
+  return new URL(`./api/${path}`, document.baseURI)
+}
+
+export function socketUrl(channel: 'status' | 'logs') {
+  const url = new URL(`./ws/${channel}`, document.baseURI)
+  url.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url
+}
+
+export const readOnlyNotice = "Standalone installs are read-only. You can't make changes from this page."
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) { super(message) }
+}
+
+export async function request<T>(path: string, body?: object, method: 'POST' | 'PUT' | 'DELETE' = 'POST'): Promise<T> {
+  const response = await fetch(apiUrl(path), !body && method !== 'DELETE' ? undefined : {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    const detail = (await response.json().catch(() => null))?.error
+    if (typeof detail === 'string' && detail.trim()) throw new ApiError(response.status, detail)
+    const messages: Record<number, string> = {
+      403: readOnlyNotice,
+      409: path.endsWith('/test-tone') ? 'A test tone is already playing. Try again shortly.'
+        : path.startsWith('sinks/') ? 'Sink conflict. Promote to Advanced Mode if still in Basic Mode, or refresh and check routing.'
+        : 'Configuration conflict. Refresh and try again.',
+      503: 'PulseAudio is unavailable. Check the audio service and try again.',
+    }
+    throw new ApiError(response.status, messages[response.status] ?? `Manager request failed (${response.status}).`)
+  }
+  return response.json()
+}

@@ -10,6 +10,10 @@ services:
       - /dev/snd:/dev/snd
     volumes:
       - local-audio-data:/data
+      # Optional: expose ALSA's DAC formats and rates for direct probing.
+      # Without these files (including on HAOS), the manager infers them
+      # from the current PulseAudio sample format.
+      # - /proc/asound:/host/asound:ro
       # Host-Avahi mode. Bind-mount the host's system bus and the container
       # leaves its own dbus and avahi-daemon down, advertising through the
       # host's Avahi instead. Use it when the host already runs Avahi, which two
@@ -28,6 +32,11 @@ services:
       # configured `auth-anonymous=1`.
       # - /run/user/1000/pulse/native:/run/pulse/native
       # - ${HOME}/.config/pulse/cookie:/root/.config/pulse/cookie:ro
+      # Optional legacy sink import: pair this mount with DEFAULT_PA_PATH
+      # below. A read-only mount leaves the original entries active; disable
+      # them manually after import. HAOS does not mount the host's default.pa.
+      # Scan and import require ingress; standalone Compose still returns 403.
+      # - /etc/pulse/default.pa:/host/pulse/default.pa:ro
       # Native PipeWire output. The same shape, for a host running PipeWire; use
       # `pipewire` or `pipewire:<node>`. It reaches the same server `pulse` does
       # through pipewire-pulse; what it adds is that only a native client can
@@ -57,6 +66,7 @@ services:
       # alternative to PIPEWIRE_REMOTE is in the mount comment above.
       # PULSE_SERVER: unix:/run/pulse/native
       # PULSE_COOKIE: /root/.config/pulse/cookie
+      # DEFAULT_PA_PATH: /host/pulse/default.pa
       # PIPEWIRE_REMOTE: /run/pipewire-0
       # SENDSPIN_LOG_LEVEL: info
       # How much audio the output keeps buffered, 10 to 2000 milliseconds. Left
@@ -76,6 +86,12 @@ services:
       # 65535. Left unset the player uses 8928. A second player on the same host
       # needs its own port, and its own /data volume.
       # SENDSPIN_PORT: 8928
+      # The read-only web API listens on host loopback by default. Setting
+      # WEB_HOST to 0.0.0.0 exposes status and logs on all IPv4 interfaces
+      # without authentication. A busy web port disables the API, not playback.
+      # For two web APIs on one host, use WEB_PORT 8096 and 8097 respectively.
+      # WEB_HOST: 127.0.0.1
+      # WEB_PORT: 8096
       # Move one format to the front of the list this player advertises, as
       # <codec>:<rate>:<depth>:<channels> -- for the DAC that is only happy in
       # one shape. A format the output cannot advertise stops the player from

@@ -1063,6 +1063,22 @@ active	output:analog-stereo" "$(sendspin::pulse_card_profiles "$hda" <<< "$CARDS
         'and at the next start the output is not refused for the input added to it'
 }
 
+check_profile_mode() {
+    step 'card profile ownership'
+    if sendspin::basic_mode /dev/stdin <<< 'advanced_mode: true'; then
+        fail 'Advanced Mode must leave card profiles to the manager'
+    fi
+    if sendspin::basic_mode /dev/stdin <<< 'base_player_port: 8950'; then
+        fail 'a legacy config without a mode flag belongs to the manager'
+    fi
+    if ! sendspin::basic_mode /dev/stdin <<< 'advanced_mode: false # Basic Mode'; then
+        fail 'an explicit opt-out must allow Basic Mode card profiles'
+    fi
+    if ! sendspin::basic_mode /dev/null/config.yaml; then
+        fail 'a missing config must allow Basic Mode card profiles'
+    fi
+}
+
 main() {
     printf 'pactl parse: checking %s\n' "$SCRIPT_DIR/../rootfs/usr/lib/sendspin-cli/common.sh"
 
@@ -1070,6 +1086,7 @@ main() {
     check_server_default_sink
     check_input_source
     check_app_input
+    check_profile_mode
     check_card_profiles
     check_sink_state
     check_mute_and_level

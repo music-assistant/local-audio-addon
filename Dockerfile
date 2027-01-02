@@ -2,15 +2,15 @@
 # forks it. Bump both ARGs together: the SHA is checked against the clone, so a
 # repointed tag fails the build instead of quietly shipping different code.
 # The SHA is the commit the tag points at, not the annotated tag object.
-ARG SENDSPIN_CLI_REF=multi-channel-output
-ARG SENDSPIN_CLI_SHA=659822024226ce9de033a74922b4c7141b661413
+ARG SENDSPIN_CLI_REF=v1.1.0
+ARG SENDSPIN_CLI_SHA=5fbe4acfd1b46e6ddab6ed149fa2b2f563fcd1c6
 
 # ghcr.io/home-assistant/amd64-base-debian:trixie, which ships s6-overlay v3 and
 # bashio. CI overrides this with the digest for the architecture it is building;
 # those per-arch digests live in .github/workflows/build.yml and release.yml, and
 # a bump must move all three files together.
 #
-# Both stages start from it, so the binary is linked against the libc it runs on
+# All stages start from it, so each binary is linked against the libc it runs on
 # and a build pulls nothing from Docker Hub. The digest is per-architecture, not
 # a multi-arch index: the image is whatever architecture BUILD_FROM names, so
 # build natively and pass the matching digest rather than cross-building.
@@ -90,6 +90,28 @@ RUN core_tag="$(sed -n 's/^set(SENDSPIN_GIT_TAG "\([^"]*\)".*/\1/p' CMakeLists.t
         > /build-info.txt
 
 
+FROM ${BUILD_FROM} AS ui-build
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nodejs npm \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /web
+COPY web/package*.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+FROM ${BUILD_FROM} AS manager-build
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential cmake libboost-dev libpulse-dev pkg-config \
+        libyaml-cpp-dev nlohmann-json3-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY manager/ /manager/
+COPY --from=ui-build /web/dist /web-dist
+RUN cmake -S /manager -B /build -DCMAKE_BUILD_TYPE=Release -DLOCAL_AUDIO_WEB_DIR=/web-dist \
+    && cmake --build /build -j2 \
+    && cmake --install /build --prefix /usr --strip
+
 FROM ${BUILD_FROM}
 
 ARG SENDSPIN_CLI_REF
@@ -149,6 +171,7 @@ RUN apt-get update \
         libavahi-compat-libdnssd1 \
         libpipewire-0.3-0t64 \
         libstdc++6 \
+        libyaml-cpp0.8 \
         pulseaudio-utils \
     && rm -rf /var/lib/apt/lists/*
 
@@ -175,6 +198,7 @@ ENV S6_KILL_GRACETIME=2000
 
 COPY --from=build /stage/usr/local/bin/sendspin-cli /usr/bin/sendspin-cli
 COPY --from=build /build-info.txt /usr/share/sendspin-cli/BUILD-INFO.txt
+COPY --from=manager-build /usr/bin/local-audio-manager /usr/bin/local-audio-manager
 COPY rootfs/ /
 
 # No ENTRYPOINT or CMD: the base image's /init runs s6, which starts the

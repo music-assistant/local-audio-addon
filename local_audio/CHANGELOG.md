@@ -1,12 +1,34 @@
 # Changelog
 
-## 0.3.5
+## 0.4.3
 
-- The player can play 5.1 and 7.1, from Music Assistant 2.12 on, when the sound
-  card is on a profile with that many channels. A new **Output card profile**
-  setting switches a card to such a profile when the app starts (#74).
-- The log no longer says that PulseAudio plays to another output when the one
-  picked in the **Audio** panel is gone: nothing plays until another is picked.
+- With Music Assistant 2.12 or later, the player can play 5.1 and 7.1 on a compatible sound card. In Basic Mode, use **Output card profile** to select a surround profile at startup (#74).
+- The log no longer says that PulseAudio plays to another output when the one picked in the **Audio** panel is gone: nothing plays until another is picked.
+
+## 0.4.2
+
+- In Advanced Mode, ingress clients can split multichannel outputs into
+  mono or stereo sinks and combine outputs. The manager restores saved
+  sinks and volumes at startup.
+- The `default.pa` importer is currently ingress-only. Set `DEFAULT_PA_PATH`
+  or `--default-pa-path` to a file visible inside the container. HAOS does
+  not mount the host's `default.pa` by default. Standalone Compose access
+  requires the authentication and opt-in planned for T11.
+
+## 0.4.1
+
+- The manager now lists audio devices and card profiles. Home Assistant
+  ingress clients can identify speaker channels with test tones, switch
+  profiles, and save device names and volume limits. Saved limits take
+  effect once Advanced Mode is enabled. Basic Mode leaves shared Home
+  Assistant audio volumes unchanged.
+
+## 0.4.0
+
+- Local Audio now supervises the player and exposes read-only status and logs
+  through Home Assistant ingress. Under Compose, the web API defaults to
+  `127.0.0.1:8096` (`WEB_HOST` and `WEB_PORT`). Playback still starts if the
+  web port is busy.
 
 ## 0.3.4
 

@@ -3,8 +3,8 @@
 A stand-in for the Home Assistant Supervisor, for the add-on half of scripts/smoke_test.sh.
 
 The image reads its add-on options through bashio, which fetches GET
-/addons/self/options/config and takes the object under `.data`. That one route is all this
-answers; anything else gets a 404 rather than an empty object, which would be
+/addons/self/options/config and takes the object under `.data`. It also fetches the ingress
+port from /addons/self/info. Anything else gets a 404 rather than an empty object, which would be
 indistinguishable from an add-on whose options are all unset.
 
 Every request is recorded in --marker, one outcome per line, and the smoke suite asserts what
@@ -20,12 +20,11 @@ import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-RESOURCE = "/addons/self/options/config"
-
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--token", required=True, help="the token a request must carry")
+    parser.add_argument("--ingress-port", type=int, default=8099)
     parser.add_argument(
         "--marker", required=True, help="file to record the outcome of every request in"
     )
@@ -57,7 +56,12 @@ def build_options(pairs):
     return options
 
 
-def make_handler(options, token, marker):
+def make_handler(options, token, marker, ingress_port=8099):
+    resources = {
+        "/addons/self/options/config": options,
+        "/addons/self/info": {"ingress_port": ingress_port},
+    }
+
     def record(outcome):
         with open(marker, "a", encoding="utf-8") as handle:
             handle.write(outcome + "\n")
@@ -96,12 +100,12 @@ def make_handler(options, token, marker):
             if header is None:
                 record("unauthenticated")
                 self.reply(401, {"result": "error", "message": "no header carried the token"})
-            elif self.path != RESOURCE:
+            elif self.path not in resources:
                 record(f"unexpected-path {self.path}")
                 self.reply(404, {"result": "error", "message": f"no such resource {self.path}"})
             else:
-                record(f"ok {header}")
-                self.reply(200, {"result": "ok", "data": options})
+                record(f"ok {header} GET {self.path}")
+                self.reply(200, {"result": "ok", "data": resources[self.path]})
 
         def log_message(self, fmt, *args):
             # Onto stdout beside the listening line below, which is where the smoke suite
@@ -119,7 +123,7 @@ def main():
     # 0.0.0.0 rather than localhost: the point of this is to be reachable from a container,
     # whose host-gateway address is not the loopback one. On a CI runner that is an
     # ephemeral VM; on a laptop it is a port open for as long as one smoke run takes.
-    handler = make_handler(options, args.token, args.marker)
+    handler = make_handler(options, args.token, args.marker, args.ingress_port)
     server = ThreadingHTTPServer(("0.0.0.0", args.port), handler)
 
     # Printed rather than assumed, because --port 0 means the caller does not know it yet.

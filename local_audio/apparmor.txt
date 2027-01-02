@@ -83,6 +83,17 @@ profile local_audio flags=(attach_disconnected,mediate_deleted) {
   /usr/sbin/avahi-daemon cx,
   /usr/bin/sendspin-cli cx,
 
+  # The manager inherits the outer supervision profile so the cx above
+  # takes its player directly into the zero-capability child. A manager
+  # child profile could neither nest another child nor name its sibling
+  # under the Supervisor's rewritten slug (see the hook rules below).
+  /usr/bin/local-audio-manager ix,
+  /etc/pulse/** r,
+  /run/audio/** rw,
+  @{PROC}/asound/** r,
+  /sys/class/sound/** r,
+  /sys/devices/**/sound/** r,
+
   # The system bus that avahi-daemon is reached over. Dropping to the
   # `messagebus` user is the only reason it needs a capability at all.
   profile /usr/bin/dbus-daemon flags=(attach_disconnected,mediate_deleted) {
@@ -148,8 +159,7 @@ profile local_audio flags=(attach_disconnected,mediate_deleted) {
     network unix dgram,
   }
 
-  # The player itself: the one component reachable from the network, and the
-  # one that needs no capability at all. It runs as root and /dev/snd nodes
+  # The player itself needs no capability at all. It runs as root and /dev/snd nodes
   # are root-owned, so owner permissions cover them and there is nothing for
   # CAP_DAC_OVERRIDE to do. Omitting every `capability` rule denies the lot.
   profile /usr/bin/sendspin-cli flags=(attach_disconnected,mediate_deleted) {

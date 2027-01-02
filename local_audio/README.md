@@ -89,10 +89,9 @@ restarted.
 
 ### 5.1 and 7.1
 
-Music Assistant can play 5.1 and 7.1 on this player when the sound card is on a
-profile with that many channels, and most cards start on a stereo one. **Output
-card profile** switches a card to another profile when this app starts. Set it to
-the card's name and the profile's, separated by a colon:
+Music Assistant can play 5.1 and 7.1 when the sound card uses a profile with that many channels. Most cards start on a stereo profile. In Advanced Mode, manage profiles in the web interface.
+
+In Basic Mode, **Output card profile** switches the card at startup. Set it to the card's name and the profile's, separated by a colon:
 
 ```text
 alsa_card.pci-0000_00_1f.3:output:hdmi-surround
