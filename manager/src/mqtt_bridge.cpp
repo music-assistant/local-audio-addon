@@ -48,6 +48,7 @@ std::optional<MqttCommand> Discovery::command(const std::string& topic, std::str
 Discovery discover(const std::string& prefix, const std::string& base,
                    const json& status, const json& players) {
     Discovery result;
+    const bool controls = status.at("ingress_only").get<bool>() && status.at("mode") == "advanced";
     auto device = [&](const std::string& id, const std::string& name, json state,
                       const std::string& route = "") {
         auto root = base + "/" + id;
@@ -72,6 +73,10 @@ Discovery discover(const std::string& prefix, const std::string& base,
                 component.update({{"min", 0}, {"max", 5000}, {"step", 1}, {"unit_of_measurement", "ms"}});
             components[uid] = std::move(component);
         };
+        if (!controls) {
+            state.erase("offset");
+            state.erase("override");
+        }
         for (auto& [key, value] : state.items()) {
             if (key == "clock_synced" || key == "reconnect_pending" || value.is_boolean()) {
                 add(key, key == "override" ? "switch" : "binary_sensor");

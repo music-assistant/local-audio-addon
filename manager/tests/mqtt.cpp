@@ -27,7 +27,7 @@ TEST_CASE("Retained messages are deduplicated, retried on failure and cleared on
 
 TEST_CASE("HA device discovery maps commands only to known players and trigger channels") {
     auto status = json::parse(R"({
-        "ready":true,"mock_hardware":false,"ingress_only":true,
+        "ready":true,"mock_hardware":false,"ingress_only":true,"mode":"advanced",
         "triggers":{"boards":[{"id":"HID:ABCDEF01","connected":true,"channels":[
             {"power":true,"override":false,"scheduled_off_time":123}]}]}})");
     auto players = json::parse(R"([{"id":"desk","name":"Desk","state":"playing",
@@ -73,6 +73,22 @@ TEST_CASE("HA device discovery maps commands only to known players and trigger c
     REQUIRE(on.body["enabled"] == true);
     REQUIRE(ha.command(sw.at("command_topic"), "OFF").value().body["enabled"] == false);
     REQUIRE_FALSE(ha.command(sw.at("command_topic"), "toggle"));
+
+    SECTION("Basic Mode keeps telemetry but cannot command players") {
+        status["mode"] = "basic";
+    }
+    SECTION("standalone cannot command players or amplifiers") {
+        status["ingress_only"] = false;
+    }
+    ha = discover("ha", "test", status, players);
+    REQUIRE(ha.routes.empty());
+    auto sensors = components("mra_player_desk");
+    REQUIRE(sensors.contains("mra_player_desk_state"));
+    REQUIRE_FALSE(sensors.contains("mra_player_desk_offset"));
+    REQUIRE_FALSE(sensors.contains("mra_player_desk_restart"));
+    auto zone = components("mra_amp_HID_ABCDEF01_1");
+    REQUIRE(zone.contains("mra_amp_HID_ABCDEF01_1_power"));
+    REQUIRE_FALSE(zone.contains("mra_amp_HID_ABCDEF01_1_override"));
 }
 
 TEST_CASE("MQTT environment overrides YAML without exposing credentials in status") {
