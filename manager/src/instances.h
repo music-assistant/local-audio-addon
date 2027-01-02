@@ -8,10 +8,11 @@ namespace YAML { class Node; }
 namespace manager {
 using Formats = std::vector<std::string>;
 Formats format_catalog(Capabilities caps, bool remap);
-std::string pulse_format(std::string formats);
+std::string pulse_format(std::string formats, const Formats* available = nullptr);
 
 struct Instance {
     std::string id, name, identity_guid, device, format;
+    std::string effective_format;
     uint16_t port{}, pairing_port{};
     bool source{}, legacy{}, enabled = true, auto_resume{}, paired{};
     bool waiting{}, resume_pending{};

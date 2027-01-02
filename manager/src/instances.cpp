@@ -7,26 +7,24 @@
 #include <cmath>
 #include <format>
 #include <fstream>
+#include <sstream>
 #include <unistd.h>
 
 namespace manager {
 namespace fs = std::filesystem;
 
-std::string pulse_format(std::string formats) {
+std::string pulse_format(std::string formats, const Formats* available) {
     // The catalog already limits remaps. Only Opus needs a codec-specific cap.
-    for (size_t start = 0; start < formats.size();) {
-        auto end = formats.find(',', start);
-        auto sep = formats.rfind(':', end);
-        if (sep == formats.npos || sep < start) return {};
-        auto channels = std::string_view(formats).substr(sep + 1, end - sep - 1);
-        if (formats.compare(start, 5, "opus:") == 0 && channels != "1" && channels != "2") {
-            formats.replace(sep + 1, end - sep - 1, "2");
-            end = sep + 2;
-        }
-        if (end == formats.npos) break;
-        start = end + 1;
+    std::istringstream entries(std::move(formats));
+    std::string result;
+    for (std::string entry; std::getline(entries, entry, ',');) {
+        if (entry.starts_with("opus:") && !entry.ends_with(":1"))
+            entry.replace(entry.rfind(':') + 1, entry.npos, "2");
+        if (available && std::ranges::find(*available, entry) == available->end()) continue;
+        if (!result.empty()) result += ',';
+        result += entry;
     }
-    return formats;
+    return result;
 }
 
 static void validate_audio_options(const Instance& p) {

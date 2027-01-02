@@ -198,7 +198,17 @@ void Advanced::launch(Instance& p) {
     if (!p.enabled || p.waiting) return;
     if (p.source) p.source_index = source_index(devices_, p);
     auto sink = p.source ? nullptr : find_sink(devices_, p.device);
-    auto spec = store_.render(p, sink ? sink->name : "");
+    auto launch = p;
+    if (sink && !p.format.empty()) {
+        auto available = catalog(devices_, *sink);
+        launch.format = pulse_format(p.format, &available);
+        if (launch.format != p.format)
+            logs_->append({{}, "warn", "advanced", p.id,
+                "Adjusted unsupported saved audio formats for " + sink->name + ": using " +
+                (launch.format.empty() ? "automatic negotiation" : launch.format)});
+    }
+    p.effective_format = launch.format;
+    auto spec = store_.render(launch, sink ? sink->name : "");
     spec.on_status = [this, id = p.id](const PlayerStatusKv& status) { this->status(id, status); };
     supervisor_.start(std::move(spec));
 }
@@ -243,7 +253,7 @@ json Advanced::players(bool sources) const {
             auto ms = store_.effective_buffer(p);
             item["buffer_ms"] = ms ? json(*ms) : json(nullptr);
             item["format"] = p.format;
-            if (!p.device.empty() && !p.format.empty()) item["effective_format"] = pulse_format(p.format);
+            if (!p.device.empty() && !p.format.empty()) item["effective_format"] = p.effective_format;
             item["auto_resume"] = p.auto_resume;
             if (p.pairing_port) item["pairing_port"] = p.pairing_port;
         }

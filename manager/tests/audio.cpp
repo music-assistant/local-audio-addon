@@ -1,4 +1,6 @@
 #include "alsa_capabilities.h"
+#include "advanced.h"
+#include "atomic_yaml.h"
 #include "audio_api.h"
 #include "device_store.h"
 #include "log_store.h"
@@ -39,6 +41,56 @@ struct Directory {
     fs::path dir = mkdtemp(path);
     ~Directory() { fs::remove_all(dir); }
 };
+
+struct AudioManager : Directory {
+    boost::asio::io_context io;
+    boost::asio::thread_pool worker{1};
+    std::shared_ptr<LogStore> logs = std::make_shared<LogStore>();
+    ProcessSupervisor supervisor{io, logs, [](int) {}};
+    ConfigPaths paths{.data = dir, .run = dir / "run", .ingress_only = true, .mock_hardware = true};
+    std::optional<AudioApi> audio;
+    std::optional<Advanced> manager;
+    InstanceStore store;
+
+    AudioManager() : store(paths) {
+        paths.basic.executable = dir / "fake-player";
+        AtomicYaml::write_text(paths.basic.executable,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$2.args\"\nexec sleep 60\n", 0700);
+        AtomicYaml::write(paths.config(), YAML::Load("advanced_mode: true\nreset_sinks: false"));
+        store.save({}, false);
+        audio.emplace(paths.config(), std::make_unique<MockAudioBackend>(), true, [] {}, logs);
+        manager.emplace(io, paths, supervisor, worker, audio, logs);
+    }
+    void start() {
+        manager->start([] {});
+        io.run_for(std::chrono::milliseconds(150));
+        REQUIRE(manager->startup().back() == "mqtt");
+    }
+};
+}
+
+TEST_CASE_METHOD(AudioManager, "Launch checks saved formats against the current card profile") {
+    auto snapshot = audio->snapshot();
+    Instance p;
+    p.id = p.name = p.identity_guid = "desk";
+    p.device = sink_id(snapshot, snapshot.sinks.front()).key;
+    p.format = "pcm:48000:24:8,flac:48000:16:6";
+    std::string expected;
+    SECTION("all saved formats are stale") {}
+    SECTION("supported preferences keep their order") {
+        expected = "flac:48000:24:2,pcm:44100:16:2";
+        p.format += ",pcm:12345:16:2," + expected;
+    }
+    store.save({{p.id, p}}, false);
+    start();
+    REQUIRE(store.load().at(p.id).format == p.format);
+    REQUIRE(manager->players().front().at("effective_format") == expected);
+    REQUIRE_FALSE(logs->recent({"warn", "advanced", "unsupported saved audio formats"}).empty());
+    std::ifstream args(store.conf(p).string() + ".args");
+    REQUIRE(args.good());
+    std::string text{std::istreambuf_iterator<char>(args), {}};
+    if (expected.empty()) REQUIRE(text.find("--audio-format") == text.npos);
+    else REQUIRE(text.find("--audio-format\n" + expected + "\n") != text.npos);
 }
 
 TEST_CASE_METHOD(Directory, "Player maps and line-in thresholds round-trip into CLI arguments") {
