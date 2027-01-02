@@ -6,6 +6,7 @@ import Badge from '../ui/Badge.vue'
 import Button from '../ui/Button.vue'
 import Input from '../ui/Input.vue'
 import Switch from '../ui/Switch.vue'
+import HidButtons from './HidButtons.vue'
 import TestTone from './TestTone.vue'
 
 const props = defineProps<{ device: Device, testOnly?: boolean }>()
@@ -35,6 +36,7 @@ function save(body: object) {
         @update:model-value="save({ hidden: $event })" />Hidden
     </div>
     <p v-if="error" role="alert" class="notice">{{ error }}</p>
+    <HidButtons v-if="!testOnly && device.bus_type === 'usb'" :path="path" />
     <TestTone :path="path" :channels="device.sink.channel_map" />
   </section>
 </template>

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick, ref, type Component } from 'vue'
 import { managerKey } from './composables/useManagerStream'
-import { apiUrl, type Player } from './lib/api'
+import { apiUrl, type MqttStatus, type Player } from './lib/api'
 import LogsView from './views/LogsView.vue'
 import PlayersView from './views/PlayersView.vue'
 import SettingsView from './views/SettingsView.vue'
@@ -47,7 +47,7 @@ beforeEach(() => {
     if (!init) return Response.json(responses[path])
     if (path === 'settings') return Response.json(JSON.parse(String(init.body)))
     if (path === 'mqtt') {
-      responses['mqtt/status'] = { status: 'configured-pending' }
+      responses['mqtt/status'] = { status: 'connecting' }
       return Response.json({ ...mqtt, enabled: true })
     }
     return Response.json({})
@@ -210,6 +210,22 @@ it('estimates Pi 4 RAM live, validates ports and saves the global buffer and sin
   sent('settings', { ...settings, buffer_ms: null, reset_sinks: true, base_player_port: 8990 })
 })
 
+it('updates the MQTT badge from manager snapshots and clears resolved errors', async () => {
+  const status = ref<{ mqtt?: MqttStatus }>({})
+  const wrapper = mount(SettingsView, { global: { provide: { [managerKey]: { status } } } })
+  await flushPromises()
+  const badge = wrapper.get('[role=status]')
+  expect(badge.text()).toBe('Disabled')
+  status.value = { mqtt: { status: 'error', broker: 'broker:1883', error: 'Connection refused' } }
+  await nextTick()
+  expect(badge.text()).toContain('Error')
+  expect(badge.text()).toContain('broker:1883')
+  expect(badge.text()).toContain('Connection refused')
+  status.value = { mqtt: { status: 'connected' } }
+  await nextTick()
+  expect(badge.text()).toBe('Connected')
+})
+
 it('preserves stored MQTT credentials unless replaced and updates status', async () => {
   const wrapper = await render(SettingsView)
   const password = wrapper.get('input[type=password]')
@@ -218,7 +234,7 @@ it('preserves stored MQTT credentials unless replaced and updates status', async
   await click('Save MQTT')
   const { password_set, ...fields } = mqtt
   sent('mqtt', { ...fields, enabled: true })
-  expect(wrapper.text()).toContain('configured-pending')
+  expect(wrapper.text()).toContain('Connecting')
   await password.setValue('replacement')
   await click('Save MQTT')
   sent('mqtt', { ...fields, enabled: true, password: 'replacement' })

@@ -9,6 +9,7 @@ const color = computed(() => {
     case 'Ready':
     case 'Buffering': return 'bg-blue-500/15 text-blue-400'
     case 'Waiting for Device':
+    case 'Connecting':
     case 'Reconnecting':
     case 'Needs Pairing': return 'bg-amber-500/15 text-amber-400'
     case 'Disconnected':

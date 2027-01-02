@@ -13,12 +13,13 @@ const card = {
   boot_muted: 'unset', max_volume: 90, muted: false,
 }
 const device = {
-  key: 'usb+1_sink_main', description: 'DAC', hidden: false, alias: '',
+  key: 'usb+1_sink_main', bus_type: 'usb', description: 'DAC', hidden: false, alias: '',
   sink: { name: 'main', channel_map: ['front-left', 'front-right', 'rear-left', 'rear-right'] },
   capabilities: { rates: [48000], channels: 4, bit_depths: [24], inferred: true },
 }
 const data = {
-  cards: [card], devices: [device, { ...device, key: 'other', sink: { ...device.sink, name: 'other' } }],
+  cards: [card], devices: [device, { ...device, key: 'other', bus_type: 'pci', sink: { ...device.sink, name: 'other' } }],
+  'hid-status': { enabled: false, connected: false, last_input_path: '' },
   sinks: { sinks: [], available_pairs: { main: ['fl_fr', 'rl_rr'] } },
 }
 
@@ -83,6 +84,36 @@ it('groups multi-output keys under the card and persists profile, boot, alias, v
   await accordion.get('[role=slider]').trigger('keydown', { key: 'ArrowRight' })
   await vi.advanceTimersByTimeAsync(150)
   sent('cards/usb%2B1/max-volume', { max_volume: 56 }, 'PUT')
+})
+
+const hidSelector = '[aria-label="Hardware Volume/Mute Buttons"]'
+
+it('controls HID only on USB outputs and refreshes status on hardware changes', async () => {
+  const { wrapper, manager } = await render()
+  expect(wrapper.findAll(hidSelector)).toHaveLength(1)
+  expect(fetch).toHaveBeenCalledWith(apiUrl('devices/usb%2B1_sink_main/hid-status'), undefined)
+  const toggle = wrapper.get(hidSelector)
+  expect(toggle.attributes('aria-checked')).toBe('false')
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+    enabled: true, connected: true, last_input_path: '/dev/input/event2',
+  }))
+  await toggle.trigger('click')
+  await flushPromises()
+  sent('devices/usb%2B1_sink_main/hid-buttons', { enabled: true }, 'PUT')
+  expect(toggle.attributes('aria-checked')).toBe('true')
+  expect(wrapper.text()).toContain('Connected')
+  expect(wrapper.text()).toContain('/dev/input/event2')
+  manager.hardwareRevision.value++
+  await flushPromises()
+  expect(toggle.attributes('aria-checked')).toBe('false')
+})
+
+it('shows the HID switch without allowing writes in read-only mode', async () => {
+  const { wrapper } = await render(SoundCardsView, 'advanced', true)
+  const toggle = wrapper.get(hidSelector)
+  expect(toggle.attributes('disabled')).toBeDefined()
+  await toggle.trigger('click')
+  expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init)).toBe(true)
 })
 
 it.each([[409, 'already playing'], [503, 'unavailable']] as const)('explains tone error %i inline', async (status, message) => {
