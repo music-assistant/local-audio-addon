@@ -2,7 +2,6 @@
 #include "diagnostics.h"
 #include "embedded_assets.h"
 #include <boost/asio/co_spawn.hpp>
-#include <boost/asio/detached.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
@@ -184,9 +183,8 @@ HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr
                      {"mock_hardware", config_.mock_hardware},
                      {"ready", basic_mode() || advanced_.triggers_ready()}, {"triggers", advanced_.trigger_state()}};
           return discover(topics, state, players());
-      }, [this, &io](MqttCommand cmd) {
-          if (config_.ingress_only)
-              asio::co_spawn(io, advanced_.request(cmd.method, cmd.path, "", cmd.body.dump()), asio::detached);
+      }, [this](MqttCommand cmd) {
+          if (config_.ingress_only) advanced_.enqueue_mqtt(std::move(cmd));
       }) {
     auto notify = [this, &io, viewers = viewers_](bool hardware) {
         asio::post(io, [this, viewers, hardware] {

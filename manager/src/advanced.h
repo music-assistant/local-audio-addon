@@ -1,6 +1,7 @@
 #pragma once
 #include "instances.h"
 #include "hid_buttons.h"
+#include "mqtt_bridge.h"
 #include "trigger_events.h"
 #include "triggers/engine.h"
 
@@ -14,6 +15,7 @@ public:
     void shutdown_triggers();
     void start(std::function<void()> progress);
     void changed(bool hardware = false);
+    void enqueue_mqtt(MqttCommand command);
     void on_trigger(TriggerEvents::Callback callback) { trigger_ = std::move(callback); }
     boost::asio::awaitable<AudioResponse> request(std::string method, std::string path,
                                                  std::string query, std::string body);
@@ -47,6 +49,8 @@ private:
                                                          std::string body, bool ingress);
     void status(const std::string& id, const PlayerStatusKv&);
     void release();
+    void start_mqtt_queue();
+    boost::asio::awaitable<void> drain_mqtt_queue();
     void failure(std::exception_ptr error, const std::string& id = "manager");
     void phase(std::string name);
     boost::asio::io_context& io_;
@@ -66,6 +70,8 @@ private:
     std::vector<std::string> phases_{"configuration", "listening"};
     boost::asio::steady_timer debounce_{io_};
     bool active_{}, busy_{}, dirty_{}, hardware_changed_{}, boot_pending_{};
+    std::deque<MqttCommand> mqtt_queue_;
+    bool draining_mqtt_{};
     std::string startup_error_;
     std::shared_ptr<TriggerEvents> events_;
     TriggerEvents::Callback trigger_;

@@ -243,6 +243,38 @@ awaitable<void> Advanced::restore() {
 void Advanced::release() {
     busy_ = false;
     if (std::exchange(dirty_, false)) changed();
+    start_mqtt_queue();
+}
+
+void Advanced::enqueue_mqtt(MqttCommand command) {
+    if (mqtt_queue_.size() >= 128) {
+        logs_->append({{}, "error", "mqtt", "manager", "Command queue full: " + command.path});
+        return;
+    }
+    mqtt_queue_.push_back(std::move(command));
+    start_mqtt_queue();
+}
+
+void Advanced::start_mqtt_queue() {
+    if (busy_ || draining_mqtt_ || mqtt_queue_.empty()) return;
+    draining_mqtt_ = true;
+    asio::co_spawn(io_, drain_mqtt_queue(), [this](std::exception_ptr error) {
+        draining_mqtt_ = false;
+        if (error) failure(error);
+        start_mqtt_queue();
+    });
+}
+
+awaitable<void> Advanced::drain_mqtt_queue() {
+    // release() resumes the queue after startup, reconciliation or an HTTP mutation.
+    while (!busy_ && !mqtt_queue_.empty()) {
+        auto cmd = std::move(mqtt_queue_.front());
+        mqtt_queue_.pop_front();
+        auto result = co_await request(cmd.method, cmd.path, "", cmd.body.dump());
+        if (result.status >= 400)
+            logs_->append({{}, "error", "mqtt", "manager", cmd.method + " " + cmd.path +
+                           " failed (status " + std::to_string(result.status) + ")"});
+    }
 }
 
 void Advanced::changed(bool hardware) {
