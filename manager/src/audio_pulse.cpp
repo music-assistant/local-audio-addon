@@ -51,6 +51,7 @@ Card convert(const pa_card_info& info) {
 Sink convert(const pa_sink_info& info) {
     Sink sink;
     sink.card = info.card;
+    sink.owner_module = info.owner_module;
     sink.name = text(info.name);
     sink.description = text(info.description);
     sink.driver = text(info.driver);
@@ -139,6 +140,24 @@ public:
         return {std::move(cards.items), std::move(sinks.items), std::move(sources.items), true};
     }
 
+    std::optional<uint32_t> load_module(const std::string& name, const std::string& args) override {
+        Lock lock(main_);
+        uint32_t index = PA_INVALID_INDEX;
+        auto loaded = [](pa_context*, uint32_t value, void* data) {
+            *static_cast<uint32_t*>(data) = value;
+        };
+        if (!ready() || !wait(lock, pa_context_load_module(context_, name.c_str(), args.c_str(),
+                                                          loaded, &index))
+            || index == PA_INVALID_INDEX) return std::nullopt;
+        return index;
+    }
+
+    bool unload_module(uint32_t index) override {
+        Lock lock(main_);
+        bool ok = false;
+        return ready() && wait(lock, pa_context_unload_module(context_, index, success, &ok)) && ok;
+    }
+
     bool set_card_profile(const std::string& card, const std::string& profile) override {
         Lock lock(main_);
         bool ok = false;
@@ -154,6 +173,14 @@ public:
     }
 
     bool set_sink_volume(const std::string& sink, unsigned percent) override {
+        return scale_volume(sink, percent, false);
+    }
+
+    bool limit_sink_volume(const std::string& sink, unsigned percent) override {
+        return scale_volume(sink, percent, true);
+    }
+
+    bool scale_volume(const std::string& sink, unsigned percent, bool limit) {
         Lock lock(main_);
         if (percent > 100 || !ready()) return false;
         pa_cvolume volume{};
@@ -164,7 +191,7 @@ public:
             || !pa_cvolume_valid(&volume)) return false;
         // A mixer may have lowered the volume since the snapshot.
         auto target = PA_VOLUME_NORM * percent / 100;
-        if (pa_cvolume_max(&volume) <= target) return true;
+        if (limit && pa_cvolume_max(&volume) <= target) return true;
         pa_cvolume_scale(&volume, target);
         bool ok = false;
         return wait(lock, pa_context_set_sink_volume_by_name(

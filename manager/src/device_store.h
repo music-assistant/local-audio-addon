@@ -9,6 +9,7 @@ struct Identity {
     Properties identifiers;
 };
 Identity identify(const Properties&, const std::string& fallback);
+Identity sink_id(const AudioSnapshot&, const Sink&);
 std::map<uint32_t, std::string> card_labels(const std::vector<Card>& cards);
 
 struct DeviceSettings {

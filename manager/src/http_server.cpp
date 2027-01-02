@@ -182,7 +182,8 @@ HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr
         };
         auto backend = config_.mock_hardware ? std::make_unique<MockAudioBackend>()
                                              : pulse_backend(audio_worker_, logs_, hardware_changed);
-        audio_.emplace(config_.config(), std::move(backend), config_.mock_hardware, notify, logs_);
+        audio_.emplace(config_.config(), std::move(backend), config_.mock_hardware, notify, logs_,
+                       config_.default_pa);
         audio_->apply_saved_settings();
     });
     accept();
@@ -195,6 +196,7 @@ HttpServer::~HttpServer() {
 
 asio::awaitable<AudioResponse> HttpServer::audio_request(std::string_view method,
                                                         std::string path, std::string_view body) {
+    if (!config_.ingress_only && path == "/api/sinks/import/scan") co_return AudioResponse{403};
     co_return audio_->request(method, path, body);
 }
 
@@ -249,6 +251,7 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
                         method == http::verb::delete_ || method == http::verb::patch;
         if (forbidden || (mutation && !config_.ingress_only)) response.result(http::status::forbidden);
         else if (path == "/api/devices" || path.starts_with("/api/devices/") ||
+                 path == "/api/sinks" || path.starts_with("/api/sinks/") ||
                  path == "/api/cards" || path.starts_with("/api/cards/")) {
             try {
                 auto result = co_await asio::co_spawn(audio_worker_,

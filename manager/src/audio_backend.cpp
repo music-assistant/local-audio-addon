@@ -1,4 +1,5 @@
 #include "audio_backend.h"
+#include "default_pa_parser.h"
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -83,6 +84,31 @@ MockAudioBackend::MockAudioBackend() {
 Sink* MockAudioBackend::find(const std::string& name) {
     auto it = std::ranges::find(data_.sinks, name, &Sink::name);
     return it == data_.sinks.end() ? nullptr : &*it;
+}
+
+std::optional<uint32_t> MockAudioBackend::load_module(const std::string& module, const std::string& args) {
+    auto definition = parse_module(module, args);
+    if (!definition || find(definition->name)) return {};
+    for (const auto& name : definition->dependencies())
+        if (!find(name)) return {};
+    Sink sink;
+    sink.name = definition->name;
+    sink.description = definition->description;
+    sink.channels = definition->channels();
+    sink.owner_module = next_module_++;
+    sink.driver = module + ".c";
+    sink.rate = 48000;
+    sink.format = "s16le";
+    sink.state = "IDLE";
+    sink.volume = 100;
+    data_.sinks.push_back(sink);
+    return sink.owner_module;
+}
+
+bool MockAudioBackend::unload_module(uint32_t index) {
+    return index != UINT32_MAX && std::erase_if(data_.sinks, [&](const Sink& sink) {
+        return sink.owner_module == index;
+    });
 }
 
 bool MockAudioBackend::set_card_profile(const std::string& name, const std::string& profile) {

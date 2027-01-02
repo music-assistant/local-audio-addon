@@ -11,7 +11,10 @@ bool AtomicYaml::advanced(const std::filesystem::path& path) {
 
 void AtomicYaml::write(const std::filesystem::path& path, const YAML::Node& node,
                        bool sensitive) {
-    auto content = YAML::Dump(node) + "\n";
+    write_text(path, YAML::Dump(node) + "\n", sensitive ? 0600 : 0644);
+}
+
+void AtomicYaml::write_text(const std::filesystem::path& path, std::string_view content, unsigned mode) {
     auto dir = path.has_parent_path() ? path.parent_path() : ".";
     std::filesystem::create_directories(dir);
     auto temp = path.string() + ".XXXXXX";
@@ -30,7 +33,7 @@ void AtomicYaml::write(const std::filesystem::path& path, const YAML::Node& node
         if (n <= 0) fail("write");
         pending.remove_prefix(n);
     }
-    if (fchmod(fd, sensitive ? 0600 : 0644) || fsync(fd)) fail("sync YAML");
+    if (fchmod(fd, mode) || fsync(fd)) fail("sync file");
     int result = close(fd);
     fd = -1;
     if (result) fail("close");
