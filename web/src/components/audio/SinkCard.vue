@@ -28,7 +28,7 @@ async function remove() {
     </div>
     <p v-if="sink.type === 'remap'">Master: {{ sink.master_sink }} ({{ sink.master_channel_map?.join(', ') }})</p>
     <p v-else>Slaves: {{ sink.slaves?.join(', ') }}</p>
-    <VolumeControl :path="`${path}/volume`" :value="sink.volume" />
+    <VolumeControl :path="`${path}/volume`" :value="sink.live_volume ?? sink.volume" />
     <TestTone v-if="sink.type === 'remap'" advanced :channels="sink.channel_map" :path="path" />
     <div class="row">
       <Button variant="outline" :disabled="locked || busy" @click="run(() => request(`${path}/reload`, {}))">Reload</Button>

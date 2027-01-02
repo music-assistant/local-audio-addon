@@ -56,6 +56,16 @@ it.each([[403, 'Standalone installs are read-only'], [503, 'PulseAudio']] as con
   await expect(request('devices')).rejects.toThrow(reason)
 })
 
+it.each([[400, 'Import conflict'], [503, 'Cannot read default.pa']] as const)('prefers manager detail for HTTP %i', async (status, error) => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error }, { status }))
+  await expect(request('sinks/import')).rejects.toMatchObject({ status, message: error })
+})
+
+it('falls back to status when JSON lacks an error message', async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({}, { status: 503 }))
+  await expect(request('sinks/import/scan')).rejects.toThrow('PulseAudio')
+})
+
 it('falls back to HTTP, caps exponential retries, resets after a snapshot and cleans up', async () => {
   vi.useFakeTimers()
   const wrapper = mount(defineComponent({ setup: useManagerStream, render: () => null }))
@@ -83,12 +93,31 @@ it('falls back to HTTP, caps exponential retries, resets after a snapshot and cl
   expect(sockets).toHaveLength(9)
 })
 
-it('selects Basic mode and persists theme changes across mounts', async () => {
+async function shellRouter() {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/:pathMatch(.*)*', component: PlayersView }],
   })
   await router.push('/')
+  return router
+}
+
+it('opens guided setup from the mobile sidebar and closes the navigation drawer', async () => {
+  const router = await shellRouter()
+  const wrapper = mount(AppShell, { attachTo: document.body, global: { plugins: [router] } })
+  await flushPromises()
+  await wrapper.get('[aria-label="Open navigation"]').trigger('click')
+  await flushPromises()
+  const drawer = document.querySelector('[role=dialog]')!
+  const trigger = Array.from(drawer.querySelectorAll('button')).find(b => b.textContent?.includes('Setup Wizard'))!
+  trigger.click()
+  await flushPromises()
+  expect(drawer.isConnected).toBe(false)
+  expect(document.querySelector('[role=dialog]')?.textContent).toContain('Step 1 of 6')
+})
+
+it('selects Basic mode and persists theme changes across mounts', async () => {
+  const router = await shellRouter()
   const options = { global: { plugins: [router] } }
   const wrapper = mount(AppShell, options)
   await flushPromises()

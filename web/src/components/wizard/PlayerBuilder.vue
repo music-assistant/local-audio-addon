@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ApiError, request, type Device } from '@/lib/api'
 import { useAudioAction } from '@/composables/useAudio'
 import { useManager } from '@/composables/useManagerStream'
@@ -8,10 +8,11 @@ import Button from '../ui/Button.vue'
 import Switch from '../ui/Switch.vue'
 
 const props = defineProps<{ devices: Device[] }>()
-const emit = defineEmits<{ created: [name: string], busy: [active: boolean], promote: [] }>()
+const emit = defineEmits<{ created: [name: string], busy: [active: boolean], pending: [hasRows: boolean], promote: [] }>()
 const { status } = useManager()
 const { locked, busy, error, run } = useAudioAction(true)
 const rows = ref<{ name: string, device: string, autostart: boolean }[]>([])
+watch(() => rows.value.length > 0, pending => emit('pending', pending))
 const outputs = computed(() => props.devices.filter(d => !d.hidden))
 const valid = computed(() => rows.value.length > 0 && rows.value.every(row =>
   row.name.trim() && outputs.value.some(d => d.sink.name === row.device)))
@@ -25,7 +26,7 @@ async function create() {
         await request('players', { ...row, auto_resume: false })
       } catch (e) {
         if (e instanceof ApiError && [404, 405, 409].includes(e.status)) {
-          throw new Error('Player creation unavailable. Check Advanced Mode, player names and manager support. You can skip this step.')
+          throw new Error('Player creation unavailable. Check Advanced Mode, player names and manager support.')
         }
         throw e
       }

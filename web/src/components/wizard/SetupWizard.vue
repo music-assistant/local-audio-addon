@@ -17,6 +17,7 @@ const { cards, devices, loading, error, refresh } = useHardware(true)
 const { data, error: sinkError } = useSinks()
 const { locked, busy, error: promoteError, run } = useAudioAction()
 const creating = ref(false)
+const pending = ref(false)
 const created = ref<string[]>([])
 const names = computed(() => [...new Set([...players.value.map(p => p.name || p.id), ...created.value])])
 
@@ -36,7 +37,7 @@ function promote() {
 </script>
 
 <template>
-  <Dialog v-model:open="wizardOpen" :title="`Step ${step} of 6: ${steps[step - 1]}`">
+  <Dialog v-model:open="wizardOpen" :prevent-close="creating" :title="`Step ${step} of 6: ${steps[step - 1]}`">
     <div class="space-y-4">
       <p v-if="status?.read_only" class="notice">{{ readOnlyNotice }}</p>
       <template v-if="step === 1">
@@ -57,7 +58,8 @@ function promote() {
       </template>
       <SinkSection v-if="step === 4 && !sinkError" guided :data="data" :devices="devices" @promote="step = 1" />
       <PlayerBuilder v-show="step === 5" :devices="devices" @created="created.push($event)"
-        @busy="creating = $event" @promote="step = 1" />
+        @busy="creating = $event" @pending="pending = $event" @promote="step = 1" />
+      <p v-if="step === 5 && pending && !creating" role="status">Create or remove the remaining players before continuing.</p>
       <p v-if="step === 5 && created.length" role="status">Created: {{ created.join(', ') }}</p>
       <div v-if="step === 6" class="space-y-2 wrap-anywhere">
         <h3>Sound cards ({{ cards.length }})</h3>
@@ -69,7 +71,7 @@ function promote() {
       </div>
       <div class="row justify-between border-t pt-4">
         <Button variant="outline" :disabled="step === 1 || creating" @click="step--">Back</Button>
-        <Button v-if="step < 6" :disabled="busy || creating" @click="step++">Next</Button>
+        <Button v-if="step < 6" :disabled="busy || creating || (step === 5 && pending)" @click="step++">Next</Button>
         <Button v-else @click="wizardOpen = false">Finish</Button>
       </div>
     </div>

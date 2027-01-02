@@ -79,6 +79,10 @@ it('groups multi-output keys under the card and persists profile, boot, alias, v
   await vi.advanceTimersByTimeAsync(150)
   sent('cards/usb%2B1/max-volume', { max_volume: 55 }, 'PUT')
   expect(accordion.text()).toContain('Saved only')
+  expect(accordion.text()).toContain('55%')
+  await accordion.get('[role=slider]').trigger('keydown', { key: 'ArrowRight' })
+  await vi.advanceTimersByTimeAsync(150)
+  sent('cards/usb%2B1/max-volume', { max_volume: 56 }, 'PUT')
 })
 
 it.each([[409, 'already playing'], [503, 'unavailable']] as const)('explains tone error %i inline', async (status, message) => {
@@ -162,10 +166,11 @@ it('allows read-only navigation through all six steps without writes', async () 
 
 it('coalesces sink volume writes and waits for confirmation before deleting', async () => {
   const { wrapper, manager } = await render()
+  let live_volume: number | null = null
   vi.mocked(fetch).mockImplementation(async (url, init) => {
     if (init) return Response.json({})
     if (String(url).endsWith('/sinks')) return Response.json({
-      sinks: [{ type: 'combine', name: 'rooms', slaves: ['main', 'other'], loaded: true, volume: 80 }],
+      sinks: [{ type: 'combine', name: 'rooms', slaves: ['main', 'other'], loaded: true, volume: 80, live_volume }],
       available_pairs: {},
     })
     return Response.json(String(url).endsWith('/devices') ? data.devices : [])
@@ -174,12 +179,18 @@ it('coalesces sink volume writes and waits for confirmation before deleting', as
   await flushPromises()
   vi.useFakeTimers()
   const slider = wrapper.getComponent(Slider)
+  expect(slider.props('value')).toBe(80)
   slider.vm.$emit('preview', 32)
   slider.vm.$emit('preview', 45)
   await vi.advanceTimersByTimeAsync(150)
   sent('sinks/rooms/volume', { volume: 45 }, 'PUT')
   expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1)
   vi.useRealTimers()
+  expect(slider.props('value')).toBe(45)
+  live_volume = 0
+  manager.hardwareRevision.value++
+  await flushPromises()
+  expect(slider.props('value')).toBe(0)
   await click('Delete')
   expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false)
   await click('Confirm delete')
@@ -201,6 +212,7 @@ it('promotes without losing the wizard and retries only unfinished player rows',
   vi.mocked(fetch).mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(new Response(null, { status: 409 }))
   await click('Create players')
   expect(document.body.textContent).toContain('Player creation unavailable')
+  expect(button('Next').disabled).toBe(true)
   await click('Create players')
   const batch = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/players'))
     .map(([, init]) => JSON.parse(String(init?.body)))
@@ -208,4 +220,36 @@ it('promotes without losing the wizard and retries only unfinished player rows',
   expect(batch[0]).toEqual({ name: 'Desk', device: 'main', autostart: true, auto_resume: false })
   await click('Next')
   expect(document.body.textContent).toContain('Desk, Den')
+})
+
+it('keeps the wizard open during creation and requires removal of an unfinished row to skip', async () => {
+  const { manager } = await render(SetupWizard)
+  for (let i = 0; i < 4; i++) await click('Next')
+  await click('Add player')
+  expect(button('Next').disabled).toBe(true)
+  const input = document.querySelector<HTMLInputElement>('[aria-label="Player name"]')!
+  input.value = 'Desk'
+  input.dispatchEvent(new Event('input'))
+  await flushPromises()
+  let finish!: (response: Response) => void
+  vi.mocked(fetch).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await click('Create players')
+  const close = document.querySelector<HTMLButtonElement>('[aria-label="Close"]')!
+  expect(close.disabled).toBe(true)
+  close.click()
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+  await flushPromises()
+  expect(manager.wizardOpen.value).toBe(true)
+  finish(new Response(null, { status: 404 }))
+  await flushPromises()
+  expect(close.disabled).toBe(false)
+  expect(input.value).toBe('Desk')
+  expect(button('Next').disabled).toBe(true)
+  await click('Remove')
+  await click('Next')
+  expect(document.body.textContent).toContain('Step 6 of 6')
+  close.click()
+  await flushPromises()
+  expect(manager.wizardOpen.value).toBe(false)
 })

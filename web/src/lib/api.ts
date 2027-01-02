@@ -55,6 +55,7 @@ export interface CustomSink {
   type: 'remap' | 'combine'
   loaded: boolean
   volume: number
+  live_volume?: number | null
   channel_map: string[]
   master_sink?: string
   master_channel_map?: string[]
@@ -98,6 +99,8 @@ export async function request<T>(path: string, body?: object, method: 'POST' | '
     body: JSON.stringify(body),
   })
   if (!response.ok) {
+    const detail = (await response.json().catch(() => null))?.error
+    if (typeof detail === 'string' && detail.trim()) throw new ApiError(response.status, detail)
     const messages: Record<number, string> = {
       403: readOnlyNotice,
       409: path.endsWith('/test-tone') ? 'A test tone is already playing. Try again shortly.'
