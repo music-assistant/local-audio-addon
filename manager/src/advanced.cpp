@@ -29,6 +29,7 @@ static const Sink* find_sink(const Inventory& devices, const std::string& device
 }
 
 static bool missing(const Inventory& devices, const Instance& p) {
+    if (!devices.audio.available) return true;
     if (!p.source) return !p.device.empty() && !find_sink(devices, p.device);
     return std::ranges::find(devices.audio.sources, p.device, &Source::name)
         == devices.audio.sources.end();
@@ -38,12 +39,12 @@ static Formats catalog(const Inventory& devices, const Sink& sink) {
     return format_catalog(devices.formats.at(sink.name), sink.driver == "module-remap-sink.c");
 }
 
-awaitable<Inventory> Advanced::inventory(bool boot) {
+awaitable<Inventory> Advanced::inventory(bool boot, bool hardware) {
     if (boot) {
         audio_->apply_saved_settings([this](std::string phase) {
             asio::post(io_, [this, phase] { this->phase(phase); });
         }, store_.reset_sinks);
-    }
+    } else if (hardware) audio_->apply_saved_settings();
     co_return audio_->inventory();
 }
 
@@ -78,9 +79,10 @@ awaitable<void> Advanced::restore() {
         });
     events_->listen();
     devices_ = co_await asio::co_spawn(worker_, inventory(true), use_awaitable);
-    if (!devices_.audio.available) phase("unavailable");
+    boot_pending_ = !devices_.audio.available;
+    if (boot_pending_) phase("unavailable");
     for (bool source : {false, true}) {
-        phase(source ? "lineins" : "players");
+        if (!boot_pending_) phase(source ? "lineins" : "players");
         store_.save(items_, source);
         for (auto& [id, p] : items_) {
             if (p.source != source) continue;
@@ -92,7 +94,8 @@ awaitable<void> Advanced::restore() {
             }
         }
     }
-    for (auto name : {"triggers", "hidbuttons", "mqtt"}) phase(name);
+    if (!boot_pending_)
+        for (auto name : {"triggers", "hidbuttons", "mqtt"}) phase(name);
 }
 
 void Advanced::release() {
@@ -100,8 +103,9 @@ void Advanced::release() {
     if (std::exchange(dirty_, false)) changed();
 }
 
-void Advanced::changed() {
+void Advanced::changed(bool hardware) {
     if (!active_) return;
+    hardware_changed_ |= hardware;
     if (busy_) {
         dirty_ = true;
         return;
@@ -114,7 +118,17 @@ void Advanced::changed() {
 }
 
 awaitable<void> Advanced::reconcile() {
-    devices_ = co_await asio::co_spawn(worker_, inventory(false), use_awaitable);
+    if (boot_pending_) phases_.clear();
+    devices_ = co_await asio::co_spawn(worker_,
+        inventory(boot_pending_, std::exchange(hardware_changed_, false)), use_awaitable);
+    if (boot_pending_) {
+        if (!devices_.audio.available) {
+            phase("unavailable");
+            co_return;
+        }
+        boot_pending_ = false;
+        for (auto name : {"players", "lineins", "triggers", "hidbuttons", "mqtt"}) phase(name);
+    }
     using Clock = std::chrono::steady_clock;
     auto next = Clock::time_point::max();
     for (auto& [id, p] : items_) {
@@ -227,13 +241,20 @@ static std::string ordered_formats(const json& value, const Formats& available) 
     return result;
 }
 
+// Serialize config publication/removal with card and sink store operations.
+awaitable<void> Advanced::change_mode(bool promote, bool archive) {
+    if (promote) store_.promote();
+    else store_.reset(archive);
+    co_return;
+}
+
 awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, const json& body) {
     if (path.starts_with("/api/mode/")) {
         if (method != "POST") co_return AudioResponse{405};
         if (path == "/api/mode/promote") {
             if (!body.empty()) co_return AudioResponse{400};
             if (active_) co_return AudioResponse{409};
-            store_.promote();
+            co_await asio::co_spawn(worker_, change_mode(true, false), use_awaitable);
             co_await supervisor_.stop("basic");
             active_ = true;
             phases_.clear();
@@ -248,7 +269,7 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
             }
             if (events_) events_->close();
             debounce_.cancel();
-            store_.reset(archive);
+            co_await asio::co_spawn(worker_, change_mode(false, archive), use_awaitable);
             active_ = false;
             items_.clear();
             phases_ = {"configuration", "listening"};
@@ -366,11 +387,15 @@ awaitable<AudioResponse> Advanced::request(std::string method, std::string path,
         auto parsed = body.empty() ? json::object() : json::parse(body);
         if (!parsed.is_object()) co_return AudioResponse{400};
         busy_ = true;
-        struct Guard {
-            Advanced& manager;
-            ~Guard() { manager.release(); }
-        } guard{*this};
-        co_return co_await mutate(method, path, parsed);
+        AudioResponse result;
+        try {
+            result = co_await mutate(method, path, parsed);
+        } catch (...) {
+            release();
+            throw;
+        }
+        release();
+        co_return result;
     }
     if (path == "/api/players") co_return AudioResponse{200, players()};
     if (path == "/api/players/formats" || path == "/api/line-ins/devices") {

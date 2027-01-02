@@ -9,7 +9,7 @@ public:
              boost::asio::thread_pool&, std::optional<AudioApi>&, std::shared_ptr<LogStore>);
     ~Advanced();
     void start(std::function<void()> progress);
-    void changed();
+    void changed(bool hardware = false);
     void on_trigger(TriggerEvents::Callback callback) { trigger_ = std::move(callback); }
     boost::asio::awaitable<AudioResponse> request(std::string method, std::string path,
                                                  std::string query, std::string body);
@@ -18,7 +18,8 @@ public:
     bool active() const { return active_; }
     size_t player_count() const;
 private:
-    boost::asio::awaitable<Inventory> inventory(bool boot);
+    boost::asio::awaitable<Inventory> inventory(bool boot, bool hardware = false);
+    boost::asio::awaitable<void> change_mode(bool promote, bool archive);
     boost::asio::awaitable<void> restore();
     boost::asio::awaitable<void> reconcile();
     boost::asio::awaitable<AudioResponse> mutate(std::string method, std::string path,
@@ -38,7 +39,7 @@ private:
     Inventory devices_;
     std::vector<std::string> phases_{"configuration", "listening"};
     boost::asio::steady_timer debounce_{io_};
-    bool active_{}, busy_{}, dirty_{};
+    bool active_{}, busy_{}, dirty_{}, hardware_changed_{}, boot_pending_{};
     std::shared_ptr<TriggerEvents> events_;
     TriggerEvents::Callback trigger_;
     std::function<void()> progress_;

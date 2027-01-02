@@ -172,23 +172,19 @@ HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr
                   std::make_shared<ProcessSupervisor>(io, logs_, [](int) {})),
       acceptor_(io, {asio::ip::make_address(config_.host), config_.port}),
       advanced_(io, config_, *supervisor_, audio_worker_, audio_, logs_) {
-    auto notify = [this, &io, viewers = viewers_] {
-        asio::post(io, [this, viewers] {
-            advanced_.changed();
+    auto notify = [this, &io, viewers = viewers_](bool hardware) {
+        asio::post(io, [this, viewers, hardware] {
+            advanced_.changed(hardware);
             for (auto& viewer : *viewers)
                 if (auto stream = viewer.lock()) stream->devices_changed();
         });
     };
     // Queue initialization before accepting requests: even the initial connection can block.
     asio::post(audio_worker_, [this, notify] {
-        auto hardware_changed = [this, notify] {
-            audio_->apply_saved_settings();
-            notify();
-        };
         auto backend = config_.mock_hardware ? std::make_unique<MockAudioBackend>()
-                                             : pulse_backend(audio_worker_, logs_, hardware_changed);
-        audio_.emplace(config_.config(), std::move(backend), config_.mock_hardware, notify, logs_,
-                       config_.default_pa);
+            : pulse_backend(audio_worker_, logs_, [notify] { notify(true); });
+        audio_.emplace(config_.config(), std::move(backend), config_.mock_hardware,
+                       [notify] { notify(false); }, logs_, config_.default_pa);
     });
     advanced_.start([viewers = viewers_] {
         for (auto& viewer : *viewers)

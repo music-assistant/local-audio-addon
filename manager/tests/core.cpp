@@ -74,6 +74,43 @@ TEST_CASE_METHOD(TempDir, "The trigger datagram fast path only dispatches valida
     REQUIRE_FALSE(fs::exists(socket));
 }
 
+TEST_CASE_METHOD(TempDir, "An offline boot holds default players and retries the hardware phases") {
+    using namespace std::chrono_literals;
+    struct Backend : MockAudioBackend {
+        std::atomic<bool> online{};
+        AudioSnapshot snapshot() override {
+            return online ? MockAudioBackend::snapshot() : AudioSnapshot{};
+        }
+    };
+    boost::asio::io_context io;
+    boost::asio::thread_pool worker(1);
+    auto logs = std::make_shared<LogStore>();
+    ProcessSupervisor supervisor(io, logs, [](int) {});
+    ConfigPaths paths{.data = path, .run = path / "run", .mock_hardware = true};
+    paths.basic.executable = path / "fake-player";
+    AtomicYaml::write_text(paths.basic.executable, "#!/bin/sh\nexec sleep 60\n", 0700);
+    InstanceStore store{paths};
+    store.reset_sinks = false;
+    store.promote();
+    auto backend = std::make_unique<Backend>();
+    auto& hardware = *backend;
+    std::optional<AudioApi> audio;
+    audio.emplace(paths.config(), std::move(backend), true, [] {}, logs);
+    Advanced manager(io, paths, supervisor, worker, audio, logs);
+    manager.start([] {});
+    io.run_for(200ms);
+    REQUIRE(manager.startup().back() == "unavailable");
+    REQUIRE(manager.players().front()["state"] == "WaitingForDevice");
+    REQUIRE_FALSE(supervisor.managed("basic"));
+    hardware.online = true;
+    manager.changed(true);
+    io.run_for(1800ms);
+    REQUIRE(manager.startup().size() == 9);
+    REQUIRE(manager.startup().back() == "mqtt");
+    REQUIRE(supervisor.managed("basic"));
+    worker.join();
+}
+
 TEST_CASE("A busy optional HTTP port and an old advanced marker do not prevent playback") {
     using boost::asio::ip::tcp;
     boost::asio::io_context io;
