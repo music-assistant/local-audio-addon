@@ -4,6 +4,7 @@
 #include "default_pa_parser.h"
 #include "log_store.h"
 #include <algorithm>
+#include <system_error>
 
 namespace manager {
 using nlohmann::json;
@@ -94,17 +95,22 @@ Inventory AudioApi::inventory() {
     return result;
 }
 
-void AudioApi::hid_connection(const Identity& id, const std::string& path) {
+void AudioApi::hid_connection(const Identity& id, const std::string& path, int error) {
     if (path.empty()) {
-        if (!connected_inputs_.erase(id.key)) return;
+        if (!hid_inputs_.erase(id.key)) return;
     } else {
         auto settings = store_.device(id);
         if (!settings.hid_buttons.enabled) return;
-        if (settings.hid_buttons.last_input_path != path) {
+        std::string message;
+        if (error) {
+            message = "Cannot open HID input " + path + ": " + std::generic_category().message(error) +
+                      " (errno " + std::to_string(error) + ")";
+            logs_->append({{}, "error", "audio", "manager", message});
+        } else if (settings.hid_buttons.last_input_path != path) {
             settings.hid_buttons.last_input_path = path;
             store_.save_device(id, settings);
         }
-        connected_inputs_[id.key] = id.identifiers;
+        hid_inputs_[id.key] = {id.identifiers, message};
     }
     changed_();
 }
@@ -212,9 +218,11 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
                 store_.save_device(id, settings);
                 changed_();
             }
-            auto input = connected_inputs_.find(id.key);
-            bool connected = hid.enabled && input != connected_inputs_.end() && input->second == id.identifiers;
-            return {200, {{"enabled", hid.enabled}, {"connected", connected},
+            auto input = hid_inputs_.find(id.key);
+            bool current = hid.enabled && input != hid_inputs_.end() &&
+                           input->second.identifiers == id.identifiers;
+            auto error = current ? input->second.error : "";
+            return {200, {{"enabled", hid.enabled}, {"connected", current && error.empty()}, {"error", error},
                           {"last_input_path", hid.last_input_path}}};
         }
         if (body.empty() || !fields(body, {"alias", "hidden", "max_volume"})) return {400};

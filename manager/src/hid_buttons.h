@@ -14,12 +14,17 @@ bool matches_usb_input(const Identity&, const std::filesystem::path& event,
 
 class HidButtons : public std::enable_shared_from_this<HidButtons> {
 public:
-    using Open = std::function<int(std::string& path)>;
+    struct OpenResult {
+        int fd = -1;
+        std::string path;
+        int error = 0;
+    };
+    using Open = std::function<OpenResult()>;
     using Target = std::function<std::filesystem::path()>;
-    using Connection = std::function<void(const std::string&)>;
+    using Connection = std::function<void(const std::string&, int)>;
     HidButtons(boost::asio::io_context&, Open, Target, Connection,
                std::chrono::milliseconds retry = std::chrono::seconds(3));
-    static int open_device(const Identity&, std::string& path);
+    static OpenResult open_device(const Identity&);
     void start();
     void stop();
     bool connected() const { return input_.is_open(); }
@@ -31,6 +36,8 @@ private:
     Target target_;
     Connection connection_;
     std::chrono::milliseconds retry_;
+    std::string failed_path_;
+    int open_error_{};
     bool stopped_{};
 };
 }

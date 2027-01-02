@@ -5,6 +5,7 @@
 #include <boost/asio/use_awaitable.hpp>
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <fcntl.h>
 #include <fstream>
 #include <sys/ioctl.h>
@@ -102,25 +103,30 @@ static bool supports_buttons(int fd) {
     return false;
 }
 
-int HidButtons::open_device(const Identity& id, std::string& path) {
+HidButtons::OpenResult HidButtons::open_device(const Identity& id) {
+    OpenResult failure;
     std::error_code ec;
     fs::directory_iterator it("/sys/class/input", ec);
     for (; !ec && it != fs::directory_iterator(); it.increment(ec)) {
         auto event = it->path();
         auto name = event.filename().string();
         if (!name.starts_with("event") || !matches_usb_input(id, event)) continue;
-        path = "/dev/input/" + name;
+        auto path = "/dev/input/" + name;
         int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-        if (fd < 0) continue;
+        if (fd < 0) {
+            int error = errno;
+            if (!failure.error || path < failure.path) failure = {-1, path, error};
+            continue;
+        }
         struct stat info{};
         // Revalidate after open: event numbers can be recycled during hotplug.
         if (fstat(fd, &info) == 0 && S_ISCHR(info.st_mode) && supports_buttons(fd) &&
             attribute(event / "dev") == std::to_string(major(info.st_rdev)) + ":" +
                                         std::to_string(minor(info.st_rdev)) &&
-            matches_usb_input(id, event)) return fd;
+            matches_usb_input(id, event)) return {fd, path};
         ::close(fd);
     }
-    return -1;
+    return failure;
 }
 
 HidButtons::HidButtons(asio::io_context& io, Open open, Target target, Connection connection,
@@ -137,9 +143,10 @@ void HidButtons::start() {
 void HidButtons::stop() {
     stopped_ = true;
     boost::system::error_code ec;
-    if (connected()) {
-        input_.close(ec);
-        connection_({});
+    if (connected() || open_error_) {
+        if (connected()) input_.close(ec);
+        open_error_ = 0;
+        connection_({}, 0);
     }
     timer_.cancel();
 }
@@ -147,12 +154,18 @@ void HidButtons::stop() {
 asio::awaitable<void> HidButtons::run() {
     while (!stopped_) {
         boost::system::error_code ec;
-        std::string path;
-        int fd = open_(path);
+        auto [fd, path, error] = open_();
         if (fd >= 0) {
             input_.assign(fd, ec);
-            if (ec) ::close(fd);
-            else connection_(path);
+            if (ec) {
+                ::close(fd);
+                error = ec.value();
+            }
+        }
+        if (connected() || error != open_error_ || path != failed_path_) {
+            failed_path_ = error ? path : "";
+            open_error_ = error;
+            connection_(path, error);
         }
         while (connected() && !stopped_) {
             input_event event{};
@@ -174,7 +187,7 @@ asio::awaitable<void> HidButtons::run() {
         }
         if (connected()) {
             input_.close(ec);
-            connection_({});
+            connection_({}, 0);
         }
         if (stopped_) break;
         timer_.expires_after(retry_);

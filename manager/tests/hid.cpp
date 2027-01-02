@@ -8,6 +8,7 @@
 #include <boost/asio/use_future.hpp>
 #include <boost/asio/write.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cerrno>
 #include <fcntl.h>
 #include <fstream>
 #include <unistd.h>
@@ -104,6 +105,43 @@ TEST_CASE_METHOD(HidFixture, "HID opt-in survives edits but not replacement of a
     REQUIRE(api.inventory().hid.empty());
 }
 
+TEST_CASE_METHOD(HidFixture, "HID reports a matched input open failure once and recovers on retry") {
+    auto logs = std::make_shared<LogStore>();
+    AudioApi api(dir / "config.yaml", std::make_unique<MockAudioBackend>(), true, [] {}, logs);
+    auto audio = api.snapshot();
+    auto id = sink_id(audio, audio.sinks.front());
+    auto path = "/api/devices/" + id.key;
+    auto status = [&] { return api.request("GET", path + "/hid-status", "").body; };
+    REQUIRE(api.request("PUT", path + "/hid-buttons", R"({"enabled":true})").status == 200);
+    asio::io_context io;
+    int pipes[2];
+    REQUIRE(pipe2(pipes, O_NONBLOCK | O_CLOEXEC) == 0);
+    int attempts = 0;
+    auto listener = std::make_shared<HidButtons>(io, [&]() -> HidButtons::OpenResult {
+        if (++attempts <= 2) return {-1, "/dev/input/event5", EACCES};
+        return {pipes[0], "/dev/input/event5"};
+    }, [] { return fs::path{}; }, [&](const std::string& input, int error) {
+        api.hid_connection(id, input, error);
+    }, 1ms);
+    listener->start();
+    while (attempts < 2) REQUIRE(io.run_one() == 1);
+    auto failed = status();
+    REQUIRE(failed.at("connected") == false);
+    REQUIRE(failed.at("last_input_path") == "");
+    auto errors = logs->recent({"error", "audio", "/dev/input/event5"});
+    REQUIRE(errors.size() == 1);
+    REQUIRE(errors.front().message.find("errno " + std::to_string(EACCES)) != std::string::npos);
+    REQUIRE(failed.at("error") == errors.front().message);
+    while (attempts < 3) REQUIRE(io.run_one() == 1);
+    auto recovered = status();
+    REQUIRE(recovered.at("connected") == true);
+    REQUIRE(recovered.at("last_input_path") == "/dev/input/event5");
+    REQUIRE(recovered.at("error") == "");
+    listener->stop();
+    close(pipes[1]);
+    io.run();
+}
+
 TEST_CASE_METHOD(HidFixture, "HID reader retries EOF and sends a command from a fragmented frame") {
     using Socket = asio::local::stream_protocol;
     asio::io_context io;
@@ -125,10 +163,11 @@ TEST_CASE_METHOD(HidFixture, "HID reader retries EOF and sends a command from a 
     int pipes[2][2];
     for (auto& pair : pipes) REQUIRE(pipe2(pair, O_NONBLOCK | O_CLOEXEC) == 0);
     int attempts = 0;
-    auto listener = std::make_shared<HidButtons>(io, [&](std::string& path) {
-        path = "event" + std::to_string(attempts);
-        return attempts < 2 ? pipes[attempts++][0] : -1;
-    }, [&] { return socket; }, [&](const std::string& path) { connections.push_back(path); }, 5ms);
+    auto listener = std::make_shared<HidButtons>(io, [&]() -> HidButtons::OpenResult {
+        if (attempts >= 2) return {};
+        int index = attempts++;
+        return {pipes[index][0], "event" + std::to_string(index)};
+    }, [&] { return socket; }, [&](const std::string& path, int) { connections.push_back(path); }, 5ms);
     listener->start();
     close(pipes[0][1]);
     auto event = key(KEY_VOLUMEUP);

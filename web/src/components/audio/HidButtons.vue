@@ -9,6 +9,7 @@ import Switch from '../ui/Switch.vue'
 interface HidStatus {
   enabled: boolean
   connected: boolean
+  error: string
   last_input_path: string
 }
 
@@ -47,8 +48,9 @@ function toggle(enabled?: boolean) {
         :disabled="!hid || locked || busy" @update:model-value="toggle" />
       Hardware Volume/Mute Buttons
     </label>
-    <Badge v-if="hid" :label="!hid.enabled ? 'Disabled' : hid.connected ? 'Connected' : 'Waiting for Device'" />
+    <Badge v-if="hid && !hid.error" :label="!hid.enabled ? 'Disabled' : hid.connected ? 'Connected' : 'Waiting for Device'" />
     <code v-if="hid?.last_input_path">Last input: {{ hid.last_input_path }}</code>
   </div>
+  <p v-if="hid?.error" role="alert" class="notice">{{ hid.error }}</p>
   <p v-if="error" role="alert" class="notice">{{ error }}</p>
 </template>

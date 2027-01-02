@@ -122,12 +122,12 @@ void Advanced::sync_hid() {
         if (hid_.contains(key)) continue;
         auto open = mock_input_;
         if (!store_.paths.mock_hardware)
-            open = [id](std::string& path) { return HidButtons::open_device(id, path); };
+            open = [id] { return HidButtons::open_device(id); };
         auto listener = std::make_shared<HidButtons>(io_, std::move(open),
             [this, key] { return hid_target(key); },
-            [this, id](const std::string& path) {
-                asio::post(worker_, [&audio = audio_, logs = logs_, id, path] {
-                    try { audio->hid_connection(id, path); }
+            [this, id](const std::string& path, int error) {
+                asio::post(worker_, [&audio = audio_, logs = logs_, id, path, error] {
+                    try { audio->hid_connection(id, path, error); }
                     catch (const std::exception&) {
                         logs->append({{}, "error", "audio", "manager", "Cannot save HID input state"});
                     }

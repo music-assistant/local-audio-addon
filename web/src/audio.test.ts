@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { managerKey } from './composables/useManagerStream'
 import { apiUrl } from './lib/api'
 import SoundCardsView from './views/SoundCardsView.vue'
+import HidButtons from './components/audio/HidButtons.vue'
 import SetupWizard from './components/wizard/SetupWizard.vue'
 import Slider from './components/ui/Slider.vue'
 
@@ -19,7 +20,7 @@ const device = {
 }
 const data = {
   cards: [card], devices: [device, { ...device, key: 'other', bus_type: 'pci', sink: { ...device.sink, name: 'other' } }],
-  'hid-status': { enabled: false, connected: false, last_input_path: '' },
+  'hid-status': { enabled: false, connected: false, last_input_path: '', error: '' },
   sinks: { sinks: [], available_pairs: { main: ['fl_fr', 'rl_rr'] } },
 }
 
@@ -106,6 +107,29 @@ it('controls HID only on USB outputs and refreshes status on hardware changes', 
   manager.hardwareRevision.value++
   await flushPromises()
   expect(toggle.attributes('aria-checked')).toBe('false')
+})
+
+it('shows HID input errors instead of waiting and clears them on recovery', async () => {
+  const { wrapper, manager } = await render()
+  const error = 'Cannot open HID input /dev/input/event2: Permission denied (errno 13)'
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({
+    enabled: true, connected: false, last_input_path: '', error,
+  }))
+  await wrapper.get(hidSelector).trigger('click')
+  await flushPromises()
+  const hid = wrapper.getComponent(HidButtons)
+  expect(hid.get('[role=alert]').text()).toContain(error)
+  expect(hid.text()).not.toContain('Waiting for Device')
+  vi.mocked(fetch).mockImplementation(async url => {
+    const path = String(url).split('/').at(-1) as keyof typeof data
+    return Response.json(path === 'hid-status'
+      ? { enabled: true, connected: true, last_input_path: '/dev/input/event2', error: '' }
+      : data[path])
+  })
+  manager.hardwareRevision.value++
+  await flushPromises()
+  expect(wrapper.text()).toContain('Connected')
+  expect(wrapper.text()).not.toContain(error)
 })
 
 it('shows the HID switch without allowing writes in read-only mode', async () => {

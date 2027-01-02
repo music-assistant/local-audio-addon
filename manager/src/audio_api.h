@@ -20,7 +20,11 @@ class AudioApi {
     std::shared_ptr<LogStore> logs_;
     std::unique_ptr<IAudioBackend> backend_;
     std::function<void()> changed_;
-    std::map<std::string, Properties> connected_inputs_;
+    struct HidState {
+        Properties identifiers;
+        std::string error;
+    };
+    std::map<std::string, HidState> hid_inputs_;
     bool mock_;
     bool boot_mute_pending_ = true;
     bool apply_card_limit(const AudioSnapshot& audio, uint32_t card, int limit);
@@ -36,7 +40,7 @@ public:
     using Phase = std::function<void(std::string)>;
     void apply_saved_settings(Phase phase = {}, bool reset = false);
     Inventory inventory();
-    void hid_connection(const Identity&, const std::string& path);
+    void hid_connection(const Identity&, const std::string& path, int error = 0);
     AudioSnapshot snapshot() { return backend_->snapshot(); }
     AudioResponse request(std::string_view method, std::string_view path, std::string_view body);
 };
