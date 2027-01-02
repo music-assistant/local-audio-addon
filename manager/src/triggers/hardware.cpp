@@ -61,12 +61,15 @@ std::string modbus_write(int channel, bool on) {
     return modbus_frame({0xfe, 5, 0, uint8_t(channel - 1), uint8_t(on ? 0xff : 0), 0});
 }
 
-bool modbus_status(std::string_view reply) {
-    if (reply.size() != 15 || !reply.starts_with(":FE0102")) return false;
+std::optional<uint16_t> modbus_status(std::string_view reply) {
+    if (reply.size() != 15 || !reply.starts_with(":FE0102")) return {};
     unsigned bits{};
     auto end = reply.data() + 11;
     auto parsed = std::from_chars(reply.data() + 7, end, bits, 16);
-    return parsed.ptr == end && reply == modbus_frame({0xfe, 1, 2, uint8_t(bits >> 8), uint8_t(bits)});
+    if (parsed.ptr != end || reply != modbus_frame({0xfe, 1, 2, uint8_t(bits >> 8), uint8_t(bits)}))
+        return {};
+    // Coil 1 is the low bit of the first data byte.
+    return uint16_t((bits >> 8) | (bits << 8));
 }
 
 std::array<uint8_t, 4> lcus_frame(int channel, uint8_t op) {
@@ -74,7 +77,8 @@ std::array<uint8_t, 4> lcus_frame(int channel, uint8_t op) {
     return {0xa0, uint8_t(channel), op, uint8_t(0xa0 + channel + op)};
 }
 
-int lcus_channels(std::string_view reply) {
+int lcus_channels(std::string_view reply, uint16_t& levels) {
+    levels = 0;
     int count = 0;
     while (!reply.empty()) {
         auto pos = reply.find('\n');
@@ -83,7 +87,8 @@ int lcus_channels(std::string_view reply) {
         reply.remove_prefix(pos + 1);
         if (line.ends_with('\r')) line.remove_suffix(1);
         auto prefix = "CH" + std::to_string(++count) + ":";
-        if (line != prefix + "ON" && line != prefix + "OFF") return 0;
+        if (line == prefix + "ON") levels |= 1u << (count - 1);
+        else if (line != prefix + "OFF") return 0;
     }
     return count;
 }
@@ -108,6 +113,16 @@ public:
 
     ~FtdiRelayBoard() override { ftdi_usb_close(device_.get()); }
 
+    uint16_t initial_levels() override {
+        uint8_t pins{};
+        if (ftdi_read_pins(device_.get(), &pins) < 0)
+            throw std::runtime_error("Cannot read FTDI relay");
+        uint16_t levels{};
+        for (int ch = 1; ch <= channels_; ++ch)
+            if (pins & protocol::ftdi_mask(channels_, ch)) levels |= 1u << (ch - 1);
+        return levels;
+    }
+
     void set(int channel, bool on) override {
         auto mask = protocol::ftdi_mask(channels_, channel);
         uint8_t pins{};
@@ -130,6 +145,13 @@ public:
     HidRelayBoard(const char* path, int channels)
         : device_(hid_open_path(path), hid_close), channels_(channels) {
         if (!device_) throw std::runtime_error("Cannot open HID relay");
+    }
+
+    uint16_t initial_levels() override {
+        uint8_t report[9]{};
+        if (hid_get_feature_report(device_.get(), report, sizeof report) != 9)
+            throw std::runtime_error("Cannot read HID relay");
+        return report[8];
     }
 
     void set(int channel, bool on) override {
@@ -195,8 +217,11 @@ public:
 
 class ModbusRelayBoard final : public IRelayBoard {
     std::unique_ptr<Serial> serial_;
+    uint16_t levels_;
 public:
-    explicit ModbusRelayBoard(std::unique_ptr<Serial> serial) : serial_(std::move(serial)) {}
+    ModbusRelayBoard(std::unique_ptr<Serial> serial, uint16_t levels)
+        : serial_(std::move(serial)), levels_(levels) {}
+    uint16_t initial_levels() override { return levels_; }
     void set(int channel, bool on) override {
         auto command = protocol::modbus_write(channel, on);
         if (serial_->query(command) != command)
@@ -207,9 +232,11 @@ public:
 class LcusRelayBoard final : public IRelayBoard {
     std::unique_ptr<Serial> serial_;
     int channels_;
+    uint16_t levels_;
 public:
-    LcusRelayBoard(std::unique_ptr<Serial> serial, int count)
-        : serial_(std::move(serial)), channels_(count) {}
+    LcusRelayBoard(std::unique_ptr<Serial> serial, int count, uint16_t levels)
+        : serial_(std::move(serial)), channels_(count), levels_(levels) {}
+    uint16_t initial_levels() override { return levels_; }
     void set(int channel, bool on) override {
         check_channel(channel, channels_);
         auto frame = protocol::lcus_frame(channel, on);
@@ -220,10 +247,14 @@ public:
 struct Ch340RelayProbe {
     bool modbus = false;
     int channels = 0;
+    uint16_t levels{};
     explicit Ch340RelayProbe(Serial& port) {
         // Query 16 coils, never write coils to identify a serial adapter.
-        modbus = protocol::modbus_status(port.query(modbus_frame({0xfe, 1, 0, 0, 0, 16})));
-        channels = modbus ? 16 : protocol::lcus_channels(port.query("\xff"));
+        if (auto coils = protocol::modbus_status(port.query(modbus_frame({0xfe, 1, 0, 0, 0, 16})))) {
+            modbus = true;
+            channels = 16;
+            levels = *coils;
+        } else channels = protocol::lcus_channels(port.query("\xff"), levels);
     }
 };
 
@@ -253,6 +284,14 @@ public:
         if (ioctl(chip, GPIO_V2_GET_LINE_IOCTL, &request))
             throw std::runtime_error("Cannot request GPIO relay lines");
         lines_.fd = request.fd;
+    }
+
+    uint16_t initial_levels() override {
+        gpio_v2_line_values values{};
+        values.mask = (1ULL << channels_) - 1;
+        if (ioctl(lines_.fd, GPIO_V2_LINE_GET_VALUES_IOCTL, &values))
+            throw std::runtime_error("Cannot read GPIO relay");
+        return values.bits;
     }
 
     void set(int channel, bool on) override {
@@ -358,9 +397,9 @@ struct Scan {
         auto port = std::make_unique<Serial>(node);
         Ch340RelayProbe probe(*port);
         if (probe.modbus && type == "modbus" && channels == 16)
-            return std::make_unique<ModbusRelayBoard>(std::move(port));
+            return std::make_unique<ModbusRelayBoard>(std::move(port), probe.levels);
         if (!probe.modbus && type == "lcus" && channels == probe.channels)
-            return std::make_unique<LcusRelayBoard>(std::move(port), channels);
+            return std::make_unique<LcusRelayBoard>(std::move(port), channels, probe.levels);
         return {};
     }
 

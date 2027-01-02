@@ -5,6 +5,8 @@
 namespace manager::triggers {
 struct IRelayBoard {
     virtual ~IRelayBoard() = default;
+    // Logical levels at open, one bit per channel. Webhooks have no readback.
+    virtual uint16_t initial_levels() { return 0; }
     virtual void set(int channel, bool on) = 0;
 };
 

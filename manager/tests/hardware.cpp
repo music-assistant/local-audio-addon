@@ -20,6 +20,8 @@ TEST_CASE("Modbus ASCII writes use zero-based coils and two's complement LRC") {
     CHECK(modbus_write(16, false) == ":FE05000F0000EE\r\n");
     CHECK_THROWS_AS(modbus_write(17, true), std::invalid_argument);
     CHECK(modbus_status(":FE0102FFFF01\r\n"));
+    CHECK(modbus_status(":FE010201807E\r\n") == 0x8001);
+    CHECK(modbus_status(":FE01020000FF\r\n") == 0);
     CHECK_FALSE(modbus_status(":FE0102FFFF00\r\n"));
     CHECK_FALSE(modbus_status(":FE0100000010F1\r\n"));
 }
@@ -31,9 +33,11 @@ TEST_CASE("LCUS frames use one-based channels and an additive checksum") {
 }
 
 TEST_CASE("LCUS probe requires a complete sequence of channel status lines") {
-    CHECK(lcus_channels("CH1:ON\r\nCH2:OFF\r\nCH3:ON\r\nCH4:OFF\r\n") == 4);
-    CHECK(lcus_channels("CH1:ON\r\nCH3:OFF\r\n") == 0);
-    CHECK(lcus_channels("CH1:ON\r\nCH2:O") == 0);
-    CHECK(lcus_channels("\xff") == 0);
-    CHECK(lcus_channels("") == 0);
+    uint16_t levels{};
+    CHECK(lcus_channels("CH1:ON\r\nCH2:OFF\r\nCH3:ON\r\nCH4:OFF\r\n", levels) == 4);
+    CHECK(levels == 5);
+    CHECK(lcus_channels("CH1:ON\r\nCH3:OFF\r\n", levels) == 0);
+    CHECK(lcus_channels("CH1:ON\r\nCH2:O", levels) == 0);
+    CHECK(lcus_channels("\xff", levels) == 0);
+    CHECK(lcus_channels("", levels) == 0);
 }

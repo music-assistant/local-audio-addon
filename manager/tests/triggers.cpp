@@ -56,6 +56,31 @@ TEST_CASE("Webhooks accept HTTP schemes only") {
     REQUIRE_FALSE(valid_webhook("ftp://example.org"));
 }
 
+TEST_CASE_METHOD(RelayFixture, "NoChange reconnect uses fresh levels and re-energizes active GPIO") {
+    struct Gpio : IRelayBoard {
+        int& writes;
+        explicit Gpio(int& writes) : writes(writes) {}
+        uint16_t initial_levels() override { return 2; }
+        void set(int channel, bool on) override {
+            REQUIRE(channel == 1);
+            REQUIRE(on);
+            ++writes;
+        }
+    };
+    int writes = 0;
+    Engine engine(pool, path, true, [&](json state) { live = std::move(state); },
+        [&](const json&, bool) { return std::make_unique<Gpio>(writes); });
+    engine.request("PUT", "/api/triggers/enabled", {{"enabled", true}}, true);
+    json board{{"type", "gpio"}, {"id", "GPIO:00000001"}, {"lines", {12, 23}},
+               {"startup_behavior", "NoChange"}, {"channels", json::array({{{"custom_sink_names", {"desk"}}}})}};
+    REQUIRE(engine.request("POST", "/api/triggers/boards", board, true).status == 200);
+    REQUIRE(live["boards"][0]["channels"][1]["power"] == true);
+    engine.playback("a", "desk", true);
+    REQUIRE(writes == 1);
+    REQUIRE(engine.request("POST", "/api/triggers/boards/GPIO:00000001/reconnect", json::object(), true).status == 200);
+    REQUIRE(writes == 2);
+}
+
 TEST_CASE_METHOD(RelayFixture, "Only a selected CH340 port is identified as a relay") {
     Engine engine(pool, path, true, [](json) {});
     auto devices = engine.request("GET", "/api/triggers/discover", {}, false).body;

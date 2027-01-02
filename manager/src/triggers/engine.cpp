@@ -140,10 +140,23 @@ void Engine::connect(const json& config) {
     if (!config_.at("enabled").get<bool>()) return;
     try {
         board.driver = open_(config, mock_);
+        uint16_t levels{};
+        try {
+            levels = board.driver->initial_levels();
+        } catch (const std::exception&) {
+            if (logs_) logs_->append({{}, "warn", "triggers", config.at("id"),
+                                      "Cannot read relay levels; assuming inactive"});
+        }
+        for (size_t i = 0; i < board.channels.size(); ++i) {
+            auto& ch = board.channels[i];
+            bool forced = ch.forced;
+            ch = Channel{};
+            ch.forced = forced;
+            ch.power = levels & (1u << i);
+        }
         board.behavior(config.at("startup_behavior"));
         for (size_t i = 0; i < board.channels.size(); ++i) {
             auto& ch = board.channels[i];
-            ch.active = false;
             if (ch.forced) board.set(i, true);
         }
     } catch (const FtdiError& error) {
