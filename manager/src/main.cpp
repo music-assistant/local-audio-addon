@@ -1,6 +1,5 @@
 #include "http_server.h"
 #include "trigger_events.h"
-#include "atomic_yaml.h"
 #include <boost/asio/signal_set.hpp>
 #include <iostream>
 
@@ -32,7 +31,7 @@ int main(int argc, char** argv) try {
         std::cerr << "local-audio-manager: warning: " << warning << '\n';
         logs->append({{}, "warn", "startup", "manager", warning});
     }
-    if (!config.basic_conf.empty() && (!server || !manager::AtomicYaml::advanced(config.config())))
+    if (!config.basic_conf.empty() && (!server || server->basic_mode()))
         supervisor->start(std::move(config.basic));
     io.run();
     return result;

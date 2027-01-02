@@ -21,12 +21,16 @@ using nlohmann::json;
 
 template<bool Ingress>
 struct HttpFixture {
+    using Setup = std::function<void(const std::filesystem::path&)>;
+    explicit HttpFixture(Setup setup = {}) : setup(std::move(setup)) {}
+    Setup setup;
     asio::io_context io, client;
     std::shared_ptr<manager::LogStore> logs = std::make_shared<manager::LogStore>();
     char data[32] = "/tmp/manager-http-XXXXXX";
     std::shared_ptr<manager::ProcessSupervisor> supervisor =
         std::make_shared<manager::ProcessSupervisor>(io, logs, [](int) {});
     manager::ManagedProcessSpec player() {
+        if (setup) setup(data);
         manager::ManagedProcessSpec spec;
         spec.id = spec.name = "basic";
         spec.executable = std::string(data) + "/fake-player";
@@ -73,6 +77,63 @@ struct HttpFixture {
 };
 using Fixture = HttpFixture<true>;
 using Standalone = HttpFixture<false>;
+
+TEST_CASE("Invalid startup files block promotion and writes without replacing saved players") {
+    namespace fs = std::filesystem;
+    std::string config = "advanced_mode: true\n";
+    std::string players = "- id: existing\n  name: Room\n  identity_guid: saved\n";
+    std::string expected = "config.yaml";
+    SECTION("unparseable config") { config = "advanced_mode: [\n"; }
+    SECTION("invalid mode") { config = "advanced_mode: unknown\n"; }
+    SECTION("config is not readable as a file") { config.clear(); }
+    SECTION("unparseable players") {
+        players += "- id: [\n";
+        expected = "players.yaml";
+    }
+    SECTION("incomplete player after a valid one") {
+        players += "- id: broken\n";
+        expected = "players.yaml";
+    }
+    SECTION("invalid saved port") {
+        players += "  port: invalid\n";
+        expected = "players.yaml";
+    }
+    Fixture fixture([&](const fs::path& root) {
+        fs::create_directories(root / "advanced");
+        auto file = root / "advanced/config.yaml";
+        if (config.empty()) fs::create_directory(file);
+        else std::ofstream(file) << config;
+        std::ofstream(root / "advanced/players.yaml") << players;
+    });
+    auto status = json::parse(fixture.get("/api/status").body());
+    REQUIRE(status["mode"] == "error");
+    REQUIRE(status["startup"].back() == "failed");
+    REQUIRE(status["startup_error"].get<std::string>().find(expected) != std::string::npos);
+    REQUIRE_FALSE(fixture.logs->recent({"error", "advanced", ""}).empty());
+    for (auto path : {"/api/mode/promote", "/api/mode/reset", "/api/players", "/api/line-ins"}) {
+        auto result = fixture.get(path, false, http::verb::post);
+        REQUIRE(result.result_int() == 503);
+        REQUIRE(json::parse(result.body())["error"] == status["startup_error"]);
+    }
+    std::ifstream original(fs::path(fixture.data) / "advanced/players.yaml");
+    REQUIRE(std::string(std::istreambuf_iterator<char>(original), {}) == players);
+}
+
+TEST_CASE_METHOD(Fixture, "Failed launches report the instance id and the underlying filesystem error") {
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    for (std::string id : {"desk", "turntable"}) {
+        std::filesystem::create_directory(std::filesystem::path(data) / "run/players" / (id + ".conf"));
+        json body = {{"name", "Room"}, {"id", id}};
+        bool source = id == "turntable";
+        if (source) body["source"] = "alsa_input.usb-LineIn";
+        auto result = get(source ? "/api/line-ins" : "/api/players", false, http::verb::post, body.dump());
+        REQUIRE(result.result_int() == 503);
+        auto errors = logs->recent({"error", "advanced", id});
+        REQUIRE(errors.size() == 1);
+        REQUIRE(errors.front().source == id);
+        REQUIRE(errors.front().message.find("rename") != std::string::npos);
+    }
+}
 
 TEST_CASE_METHOD(Standalone, "Standalone cannot mutate modes, players or line-ins") {
     for (auto path : {"/api/mode/promote", "/api/mode/reset", "/api/players",

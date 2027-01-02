@@ -60,9 +60,9 @@ static fs::path file(const ConfigPaths& paths, bool source) {
 
 void InstanceStore::allocate(Instances& items) const {
     std::set<unsigned> used{paths.port};
-    auto reserve = [&](unsigned port) {
+    auto reserve = [&](unsigned port, const std::string& id) {
         if (port && (port < 1024 || !used.insert(port).second))
-            throw std::invalid_argument("Port conflict");
+            throw std::invalid_argument("Port conflict for " + id + ": " + std::to_string(port));
     };
     auto free_port = [&](unsigned port) -> uint16_t {
         while (port <= 65535 && !used.insert(port).second) ++port;
@@ -70,10 +70,10 @@ void InstanceStore::allocate(Instances& items) const {
         return port;
     };
     for (auto& [id, p] : items) {
-        reserve(p.port);
+        reserve(p.port, id);
         if (!pairing_port_ || p.paired || p.source) p.pairing_port = 0;
         else if (p.legacy) p.pairing_port = pairing_port_;
-        if (p.legacy) reserve(p.pairing_port);
+        if (p.legacy) reserve(p.pairing_port, id);
     }
     // The validated Basic endpoint takes precedence over old allocated ports.
     for (auto& [id, p] : items) {
@@ -88,23 +88,30 @@ void InstanceStore::allocate(Instances& items) const {
             p.pairing_port = free_port(8930);
 }
 
+template<class T>
+static T setting(const YAML::Node& node, const char* key, T fallback) {
+    return node[key] ? node[key].as<T>() : fallback;
+}
+
 Instances InstanceStore::load() {
     read_basic();
     auto config = YAML::LoadFile(paths.config());
-    base_player_port = config["base_player_port"].as<uint16_t>(8928);
-    base_source_port = config["base_source_port"].as<uint16_t>(8950);
-    reset_sinks = config["reset_sinks"].as<bool>(true);
-    buffer_seconds = config["buffer_seconds"].as<unsigned>(30);
+    base_player_port = setting<uint16_t>(config, "base_player_port", 8928);
+    base_source_port = setting<uint16_t>(config, "base_source_port", 8950);
+    reset_sinks = setting(config, "reset_sinks", true);
+    buffer_seconds = setting(config, "buffer_seconds", 30u);
     if (base_player_port < 1024 || base_source_port < 1024)
         throw std::invalid_argument("Invalid port range");
     Instances items;
     std::set<std::string> identities;
-    for (bool source : {false, true}) {
+    for (bool source : {false, true}) try {
         auto path = file(paths, source);
-        if (!fs::exists(path)) {
+        if (!fs::exists(fs::symlink_status(path))) {
             if (!source) items.emplace("basic", basic_player());
             continue;
         }
+        if (!fs::is_regular_file(path))
+            throw std::runtime_error(path.filename().string() + " is not a regular file");
         auto list = YAML::LoadFile(path);
         if (list.IsNull()) continue;
         if (!list.IsSequence()) throw std::invalid_argument(path.filename().string() + ": expected list");
@@ -123,15 +130,21 @@ Instances InstanceStore::load() {
             p.device = node[source ? "source" : "device"].as<std::string>("");
             p.format = node["format"].as<std::string>("");
             if (node["server"]) p.server = node["server"].as<std::string>();
-            p.port = node["port"].as<uint16_t>(0);
-            p.pairing_port = node["pairing_port"].as<uint16_t>(0);
-            p.paired = node["paired"].as<bool>(false);
-            p.enabled = node["enabled"].as<bool>(true);
-            p.auto_resume = node["auto_resume"].as<bool>(false);
+            p.port = setting<uint16_t>(node, "port", 0);
+            p.pairing_port = setting<uint16_t>(node, "pairing_port", 0);
+            p.paired = setting(node, "paired", false);
+            p.enabled = setting(node, "enabled", true);
+            p.auto_resume = setting(node, "auto_resume", false);
             p.hook_start = node["hook_start"].as<std::string>("");
             p.hook_stop = node["hook_stop"].as<std::string>("");
             items.emplace(p.id, p);
         }
+    } catch (const YAML::BadFile&) {
+        throw std::runtime_error("Cannot read " + file(paths, source).filename().string());
+    } catch (const YAML::Exception& e) {
+        auto message = "Invalid " + file(paths, source).filename().string();
+        if (!e.mark.is_null()) message += " at line " + std::to_string(e.mark.line + 1);
+        throw std::runtime_error(message);
     }
     allocate(items);
     return items;
@@ -200,6 +213,8 @@ Instance InstanceStore::basic_player() const {
 }
 
 void InstanceStore::promote() {
+    if (AtomicYaml::advanced(paths.config()))
+        throw std::runtime_error("Advanced mode is already configured");
     read_basic();
     Instances items{{"basic", basic_player()}};
     allocate(items);

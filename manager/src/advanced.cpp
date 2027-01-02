@@ -16,7 +16,15 @@ Advanced::Advanced(asio::io_context& io, const ConfigPaths& paths, ProcessSuperv
                    asio::thread_pool& worker, std::optional<AudioApi>& audio,
                    std::shared_ptr<LogStore> logs)
     : io_(io), store_{paths}, supervisor_(supervisor), worker_(worker), audio_(audio),
-      logs_(std::move(logs)), active_(AtomicYaml::advanced(paths.config())) {}
+      logs_(std::move(logs)) {
+    try {
+        active_ = AtomicYaml::advanced(paths.config());
+    } catch (const std::exception& error) {
+        startup_error_ = error.what();
+        phases_ = {"failed"};
+        failure(std::current_exception());
+    }
+}
 
 Advanced::~Advanced() {
     if (events_) events_->close();
@@ -48,8 +56,17 @@ awaitable<Inventory> Advanced::inventory(bool boot, bool hardware) {
     co_return audio_->inventory();
 }
 
-void Advanced::failure() {
-    logs_->append({{}, "error", "advanced", "manager", "Could not apply instance settings"});
+void Advanced::failure(std::exception_ptr error, const std::string& id) {
+    std::string reason;
+    try {
+        std::rethrow_exception(error);
+    } catch (const YAML::Exception& e) {
+        // YAML diagnostics can quote input, including server credentials.
+        reason = "Invalid YAML at line " + std::to_string(e.mark.line + 1);
+    } catch (const std::exception& e) {
+        reason = e.what();
+    }
+    logs_->append({{}, "error", "advanced", id, "Could not apply settings for " + id + ": " + reason});
 }
 
 void Advanced::phase(std::string name) {
@@ -64,7 +81,7 @@ void Advanced::start(std::function<void()> progress) {
     phases_.clear();
     asio::co_spawn(io_, restore(), [this](std::exception_ptr error) {
         if (error) {
-            failure();
+            failure(error);
             phase("failed");
         }
         release();
@@ -72,7 +89,15 @@ void Advanced::start(std::function<void()> progress) {
 }
 
 awaitable<void> Advanced::restore() {
-    items_ = store_.load();
+    try {
+        items_ = store_.load();
+    } catch (const YAML::Exception&) {
+        startup_error_ = "Invalid config.yaml; repair and restart";
+        throw;
+    } catch (const std::exception& error) {
+        startup_error_ = std::string("Cannot load saved instances: ") + error.what() + "; repair and restart";
+        throw;
+    }
     events_ = std::make_shared<TriggerEvents>(io_, store_.paths.run / "trigger-events.sock",
         store_.paths.basic.uid, [this](std::string id, bool started) {
             if (items_.contains(id) && trigger_) trigger_(id, started);
@@ -90,7 +115,7 @@ awaitable<void> Advanced::restore() {
                 store_.prepare(p);
                 launch(p);
             } catch (const std::exception&) {
-                failure();
+                failure(std::current_exception(), id);
             }
         }
     }
@@ -104,7 +129,7 @@ void Advanced::release() {
 }
 
 void Advanced::changed(bool hardware) {
-    if (!active_) return;
+    if (!active_ || !startup_error_.empty()) return;
     hardware_changed_ |= hardware;
     if (busy_) {
         dirty_ = true;
@@ -112,7 +137,7 @@ void Advanced::changed(bool hardware) {
     }
     busy_ = true;
     asio::co_spawn(io_, reconcile(), [this](std::exception_ptr error) {
-        if (error) failure();
+        if (error) failure(error);
         release();
     });
 }
@@ -145,7 +170,7 @@ awaitable<void> Advanced::reconcile() {
             }
             p.resume_pending = p.auto_resume;
             try { launch(p); }
-            catch (const std::exception&) { failure(); }
+            catch (const std::exception&) { failure(std::current_exception(), id); }
         }
     }
     debounce_.cancel();
@@ -173,7 +198,7 @@ void Advanced::status(const std::string& id, const PlayerStatusKv& status) {
         p.paired = true;
         p.pairing_port = 0;
         try { store_.save(items_, false); }
-        catch (const std::exception&) { failure(); }
+        catch (const std::exception&) { failure(std::current_exception(), id); }
     }
     if (p.resume_pending && status.connected) {
         p.resume_pending = false;
@@ -369,12 +394,17 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
     next[id] = p;
     try { store_.allocate(next); }
     catch (const std::invalid_argument&) { co_return AudioResponse{409}; }
-    store_.prepare(p);
-    store_.save(next, source);
-    items_.swap(next);
-    if (action != "auto-resume") {
-        co_await supervisor_.stop(id);
-        launch(items_.at(id));
+    try {
+        store_.prepare(p);
+        store_.save(next, source);
+        items_.swap(next);
+        if (action != "auto-resume") {
+            co_await supervisor_.stop(id);
+            launch(items_.at(id));
+        }
+    } catch (const std::exception&) {
+        failure(std::current_exception(), id);
+        co_return AudioResponse{503};
     }
     auto result = players(source);
     for (auto& entry : result)
@@ -386,6 +416,7 @@ awaitable<AudioResponse> Advanced::request(std::string method, std::string path,
                                            std::string query, std::string body) try {
     if (method != "GET") {
         if (!store_.paths.ingress_only) co_return AudioResponse{403};
+        if (!startup_error_.empty()) co_return AudioResponse{503, {{"error", startup_error_}}};
         if (busy_) co_return AudioResponse{409};
         auto parsed = body.empty() ? json::object() : json::parse(body);
         if (!parsed.is_object()) co_return AudioResponse{400};
@@ -448,7 +479,7 @@ awaitable<AudioResponse> Advanced::request(std::string method, std::string path,
 } catch (const ControlError& error) {
     co_return AudioResponse{error.kind == ControlError::rejected ? 409u : 503u};
 } catch (const std::exception&) {
-    failure();
+    failure(std::current_exception());
     co_return AudioResponse{503};
 }
 }

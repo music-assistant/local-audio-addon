@@ -31,10 +31,11 @@ json HttpServer::status() const {
     std::ifstream("/proc/self/statm") >> total >> resident;
     auto uptime = std::chrono::steady_clock::now() - started_;
     return {{"version", MANAGER_VERSION},
-            {"mode", advanced_.active() ? "advanced" : "basic"},
+            {"mode", advanced_.mode()},
             {"startup", advanced_.startup()},
+            {"startup_error", advanced_.startup_error()},
             {"players_count", advanced_.player_count()},
-            {"basic_player", advanced_.active() ? json(nullptr) : supervisor_->basic_summary()},
+            {"basic_player", basic_mode() ? supervisor_->basic_summary() : json(nullptr)},
             {"uptime_seconds", uptime / 1s}, {"rss_bytes", resident * sysconf(_SC_PAGESIZE)},
             {"read_only", !config_.ingress_only}, {"mock_hardware", config_.mock_hardware}};
 }

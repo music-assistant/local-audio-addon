@@ -20,6 +20,7 @@ public:
                std::shared_ptr<ProcessSupervisor> supervisor = {});
     ~HttpServer();
     uint16_t port() const { return acceptor_.local_endpoint().port(); }
+    bool basic_mode() const { return advanced_.mode() == "basic"; }
     nlohmann::json status() const;
     nlohmann::json players() const { return advanced_.players(); }
     void on_trigger(TriggerEvents::Callback callback) { advanced_.on_trigger(std::move(callback)); }

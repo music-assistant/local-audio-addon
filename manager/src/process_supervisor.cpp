@@ -166,8 +166,10 @@ void ProcessSupervisor::spawn(Child& child) {
     child.querying = false;
     child.pipes = 2;
     child.status = {};
+    const auto& source = child.spec.restart_policy == RestartPolicy::ExponentialBackoff
+        ? child.spec.id : child.spec.name;
     for (auto pipe : {&child.out, &child.err}) {
-        asio::co_spawn(io_, capture(*pipe, *logs_, child.spec.name, child.spec.redact_pairing_stderr),
+        asio::co_spawn(io_, capture(*pipe, *logs_, source, child.spec.redact_pairing_stderr),
             [this, &child, pipe](std::exception_ptr error) {
                 if (error) std::rethrow_exception(error);
                 pipe->close();
