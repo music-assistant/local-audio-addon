@@ -292,7 +292,7 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
     if (path == "/api/settings" || path == "/api/mqtt" || path == "/api/mqtt/status") {
         if (method != "PUT" || path == "/api/mqtt/status") co_return AudioResponse{405};
         auto result = co_await asio::co_spawn(worker_,
-            settings_request(store_.paths.config(), path, body), use_awaitable);
+            settings_request(*logs_, store_.paths.config(), path, body), use_awaitable);
         if (path == "/api/settings" && result.status == 200) {
             store_.reset_sinks = result.body.at("reset_sinks");
             store_.base_player_port = result.body.at("base_player_port");
@@ -487,7 +487,8 @@ awaitable<AudioResponse> Advanced::request(std::string method, std::string path,
         co_return result;
     }
     if (path == "/api/settings" || path == "/api/mqtt" || path == "/api/mqtt/status")
-        co_return co_await asio::co_spawn(worker_, settings_request(store_.paths.config(), path), use_awaitable);
+        co_return co_await asio::co_spawn(worker_,
+            settings_request(*logs_, store_.paths.config(), path), use_awaitable);
     if (path == "/api/players") co_return AudioResponse{200, players()};
     if (path == "/api/players/formats" || path == "/api/line-ins/devices") {
         auto current = co_await asio::co_spawn(worker_, inventory(false), use_awaitable);

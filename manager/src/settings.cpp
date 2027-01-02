@@ -1,9 +1,16 @@
 #include "settings.h"
 #include "atomic_yaml.h"
+#include "log_store.h"
+#include <fstream>
+#include <iostream>
 
 namespace manager {
 namespace fs = std::filesystem;
 using nlohmann::json;
+
+struct SettingsError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 static bool in_range(const json& value, int low, int high) {
     return value.is_number_integer() && value.get<double>() >= low && value.get<double>() <= high;
@@ -19,7 +26,7 @@ std::optional<int> read_buffer_ms(const YAML::Node& config) {
     }
     if (value.IsNull()) return {};
     int ms = value.as<int>();
-    if (ms < 10 || ms > 2000) throw std::runtime_error("Invalid buffer_ms: expected 10 to 2000");
+    if (ms < 10 || ms > 2000) throw SettingsError("Invalid buffer_ms: expected 10 to 2000");
     return ms;
 }
 
@@ -38,15 +45,35 @@ static bool valid(const json& values, bool mqtt) {
     return true;
 }
 
-boost::asio::awaitable<AudioResponse> settings_request(fs::path config, std::string path,
-                                                       std::optional<json> update) try {
+static AudioResponse settings_failure(LogStore& logs, const fs::path& file, bool update,
+                                      const std::string& reason) {
+    auto message = std::string(update ? "Cannot update " : "Cannot load ") +
+                   file.filename().string() + ": " + reason;
+    try {
+        logs.append({{}, "error", "config", "manager", message});
+    } catch (const std::exception&) {
+        // The same full disk may also prevent the log store from persisting the entry.
+        std::cerr << message << '\n';
+    }
+    return {503, {{"error", "Cannot read or save configuration"}}};
+}
+
+boost::asio::awaitable<AudioResponse> settings_request(LogStore& logs, fs::path config,
+                                                       std::string path, std::optional<json> update) try {
     bool mqtt = path != "/api/settings";
     if (mqtt) config.replace_filename("mqtt.yaml");
     if (fs::is_symlink(config.parent_path()) || fs::is_symlink(config))
-        co_return AudioResponse{503};
+        throw SettingsError("Refusing a symbolic link");
     bool exists = fs::exists(config);
-    YAML::Node node = exists ? YAML::LoadFile(config) : YAML::Node();
-    if (!node.IsNull() && !node.IsMap()) co_return AudioResponse{503};
+    YAML::Node node;
+    if (exists) {
+        if (!fs::is_regular_file(config)) throw SettingsError("Not a regular file");
+        std::ifstream input(config);
+        if (!input) throw std::system_error(errno, std::generic_category());
+        node = YAML::Load(input);
+        if (input.bad()) throw std::system_error(errno, std::generic_category());
+    }
+    if (!node.IsNull() && !node.IsMap()) throw SettingsError("Expected a YAML mapping");
     if (!exists && !mqtt) node["advanced_mode"] = false;
 
     json values = {{"reset_sinks", true},
@@ -57,7 +84,8 @@ boost::asio::awaitable<AudioResponse> settings_request(fs::path config, std::str
     for (auto& [key, value] : values.items()) {
         auto saved = node[key];
         if (!saved || saved.IsNull()) continue;
-        if (mqtt && key != "password" && saved.is(node["password"])) co_return AudioResponse{503};
+        if (mqtt && key != "password" && saved.is(node["password"]))
+            throw SettingsError("Credential alias in public field");
         if (value.is_boolean()) value = saved.as<bool>();
         else if (value.is_number()) value = saved.as<int>();
         else value = saved.as<std::string>();
@@ -101,7 +129,16 @@ boost::asio::awaitable<AudioResponse> settings_request(fs::path config, std::str
         values.erase("password");
     }
     co_return AudioResponse{200, std::move(values), true};
+} catch (const YAML::Exception& error) {
+    // YAML exception text can include the original scalar.
+    std::string reason = "Invalid YAML";
+    if (!error.mark.is_null()) reason += " at line " + std::to_string(error.mark.line + 1);
+    co_return settings_failure(logs, config, update.has_value(), reason);
+} catch (const std::system_error& error) {
+    co_return settings_failure(logs, config, update.has_value(), error.code().message());
+} catch (const SettingsError& error) {
+    co_return settings_failure(logs, config, update.has_value(), error.what());
 } catch (const std::exception&) {
-    co_return AudioResponse{503, {{"error", "Cannot read or save configuration"}}};
+    co_return settings_failure(logs, config, update.has_value(), "Unexpected configuration error");
 }
 }

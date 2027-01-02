@@ -170,6 +170,26 @@ TEST_CASE_METHOD(Fixture, "Only supported legacy seconds migrate to milliseconds
     REQUIRE_FALSE(YAML::LoadFile(path)["buffer_seconds"].IsDefined());
 }
 
+TEST_CASE_METHOD(Fixture, "Configuration failures log safe causes without exposing YAML or credentials") {
+    auto dir = std::filesystem::path(data) / "advanced";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "mqtt.yaml") << "password: private-password\nport: private-value\n";
+    auto read = get("/api/mqtt");
+    REQUIRE(read.result_int() == 503);
+    REQUIRE(read.body().find("private") == std::string::npos);
+    REQUIRE(logs->recent({"error", "config", "mqtt.yaml: Invalid YAML at line 2"}).size() == 1);
+    std::filesystem::create_directory(dir / "config.yaml");
+    auto write = get("/api/settings", false, http::verb::put, R"({"buffer_ms":500})");
+    REQUIRE(write.result_int() == 503);
+    REQUIRE(write.body() == read.body());
+    REQUIRE(logs->recent({"error", "config", "Cannot update config.yaml: Not a regular file"}).size() == 1);
+    std::filesystem::remove_all(dir);
+    std::ofstream(dir) << "not a directory";
+    REQUIRE(get("/api/mqtt", false, http::verb::put, R"({"password":"private-input"})").result_int() == 503);
+    REQUIRE(logs->recent({"error", "config", std::make_error_code(std::errc::not_a_directory).message()}).size() == 1);
+    REQUIRE(logs->recent({"", "", "private"}).empty());
+}
+
 TEST_CASE_METHOD(Fixture, "MQTT password survives masked and omitted updates") {
     auto status = [&] { return json::parse(get("/api/mqtt/status").body()).at("status"); };
     auto put = [&](json body) { return get("/api/mqtt", false, http::verb::put, body.dump()); };
