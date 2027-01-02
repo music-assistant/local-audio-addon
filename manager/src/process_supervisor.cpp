@@ -73,6 +73,7 @@ static int open_pipe(Pipe& reader) {
 [[noreturn]] static void launch(const ManagedProcessSpec& spec, int out, int err) {
     if (dup2(out, STDOUT_FILENO) < 0 || dup2(err, STDERR_FILENO) < 0) _exit(126);
     close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);
+    if (unsetenv("MQTT_PASSWORD")) _exit(126);
     for (auto& [key, value] : spec.env_overrides)
         if (setenv(key.c_str(), value.c_str(), 1)) _exit(126);
     if (spec.uid) {

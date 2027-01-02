@@ -4,6 +4,7 @@
 #include "default_pa_parser.h"
 #include "log_store.h"
 #include <algorithm>
+#include <system_error>
 
 namespace manager {
 using nlohmann::json;
@@ -85,9 +86,33 @@ Inventory AudioApi::inventory() {
     result.audio = backend_->snapshot();
     if (!result.audio.available) return result;
     auto defs = CustomSinks(config_.parent_path(), *backend_).read(result.audio);
-    for (auto& sink : result.audio.sinks)
+    for (auto& sink : result.audio.sinks) {
         result.formats.emplace(sink.name, capabilities(sink, result.audio, defs, mock_));
+        auto id = sink_id(result.audio, sink);
+        if (id.bus_type == "usb" && store_.device(id).hid_buttons.enabled)
+            result.hid.emplace(id.key, id);
+    }
     return result;
+}
+
+void AudioApi::hid_connection(const Identity& id, const std::string& path, int error) {
+    if (path.empty()) {
+        if (!hid_inputs_.erase(id.key)) return;
+    } else {
+        auto settings = store_.device(id);
+        if (!settings.hid_buttons.enabled) return;
+        std::string message;
+        if (error) {
+            message = "Cannot open HID input " + path + ": " + std::generic_category().message(error) +
+                      " (errno " + std::to_string(error) + ")";
+            logs_->append({{}, "error", "audio", "manager", message});
+        } else if (settings.hid_buttons.last_input_path != path) {
+            settings.hid_buttons.last_input_path = path;
+            store_.save_device(id, settings);
+        }
+        hid_inputs_[id.key] = {id.identifiers, message};
+    }
+    changed_();
 }
 
 void AudioApi::apply_saved_settings(Phase phase, bool reset) try {
@@ -181,9 +206,26 @@ AudioResponse AudioApi::update(bool cards, std::string_view key, std::string_vie
         });
         if (sink == audio.sinks.end()) return {404};
         if (action == "test-tone") return play(*sink, body);
-        if (body.empty() || !fields(body, {"alias", "hidden", "max_volume"})) return {400};
         auto id = sink_id(audio, *sink);
         auto settings = store_.device(id);
+        if (action == "hid-status" || action == "hid-buttons") {
+            if (id.bus_type != "usb") return {400};
+            auto& hid = settings.hid_buttons;
+            if (action == "hid-buttons") {
+                if (body.size() != 1 || !body.at("enabled").is_boolean()) return {400};
+                hid.enabled = body.at("enabled");
+                settings.last_known_sink = sink->name;
+                store_.save_device(id, settings);
+                changed_();
+            }
+            auto input = hid_inputs_.find(id.key);
+            bool current = hid.enabled && input != hid_inputs_.end() &&
+                           input->second.identifiers == id.identifiers;
+            auto error = current ? input->second.error : "";
+            return {200, {{"enabled", hid.enabled}, {"connected", current && error.empty()}, {"error", error},
+                          {"last_input_path", hid.last_input_path}}};
+        }
+        if (body.empty() || !fields(body, {"alias", "hidden", "max_volume"})) return {400};
         settings.alias = body.value("alias", settings.alias);
         if (settings.alias.size() > 128 || settings.alias.find('\0') != std::string::npos) return {400};
         settings.hidden = body.value("hidden", settings.hidden);
@@ -432,7 +474,11 @@ AudioResponse AudioApi::request(std::string_view method, std::string_view path,
     bool tone = !cards && action == "test-tone";
     if (cards && action != "profile" && action != "mute" && action != "boot-mute" &&
         action != "max-volume") return {404};
-    if (!cards && split != path.npos && !tone) return {404};
+    if (!cards && action == "hid-status") {
+        if (method != "GET") return {405};
+        return update(false, path.substr(0, split), action, json::object());
+    }
+    if (!cards && split != path.npos && !tone && action != "hid-buttons") return {404};
     if (method != (tone ? "POST" : "PUT")) return {405};
     if (cards && (action == "profile" || action == "mute") && !AtomicYaml::advanced(config_))
         return {409};

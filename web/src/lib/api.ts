@@ -24,7 +24,14 @@ export interface Player {
   album?: string
 }
 
+export interface MqttStatus {
+  status: 'disabled' | 'connecting' | 'connected' | 'error'
+  broker?: string
+  error?: string
+}
+
 export interface Status {
+  mqtt?: MqttStatus
   mode: 'basic' | 'advanced'
   basic_player: Pick<Player, 'running' | 'connected'> | null
   players_count: number

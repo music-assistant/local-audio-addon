@@ -163,6 +163,7 @@ TEST_CASE_METHOD(Fixture, "Playback datagrams drive timers and sink deletion rem
 }
 
 TEST_CASE_METHOD(Standalone, "Observability and settings mutations require ingress") {
+    REQUIRE(get("/api/devices/dac/hid-buttons", false, http::verb::put, R"({"enabled":true})").result_int() == 403);
     for (auto path : {"/api/settings", "/api/mqtt"}) {
         REQUIRE(get(path).result_int() == 200);
         REQUIRE(get(path, false, http::verb::put, "{}").result_int() == 403);
@@ -279,7 +280,7 @@ TEST_CASE_METHOD(Fixture, "MQTT password survives masked and omitted updates") {
     REQUIRE(status() == "disabled");
     REQUIRE(put({{"enabled", true}}).result_int() == 400);
     REQUIRE(put({{"port", 0}}).result_int() == 400);
-    auto result = put({{"host", "broker"}, {"enabled", true}, {"username", "alice"},
+    auto result = put({{"host", "127.0.0.1"}, {"enabled", true}, {"username", "alice"},
                        {"password", "secret word"}, {"port", 8883}, {"use_tls", true},
                        {"discovery_prefix", "ha"}, {"base_topic", "audio"}});
     REQUIRE(result.result_int() == 200);
@@ -288,13 +289,19 @@ TEST_CASE_METHOD(Fixture, "MQTT password survives masked and omitted updates") {
     REQUIRE_FALSE(saved.contains("password"));
     REQUIRE(saved["password_set"] == true);
     REQUIRE(saved["base_topic"] == "audio");
-    REQUIRE(status() == "configured-pending");
+    auto live = json::parse(get("/api/mqtt/status").body());
+    REQUIRE((live["status"] == "connecting" || live["status"] == "error"));
+    REQUIRE(live["broker"] == "127.0.0.1:8883");
+    REQUIRE(live.dump().find("secret word") == std::string::npos);
+    REQUIRE(json::parse(get("/api/status").body())["mqtt"]["broker"] == "127.0.0.1:8883");
     REQUIRE(put(saved).result_int() == 200);
     REQUIRE(put({{"password", "********"}, {"port", 1883}}).result_int() == 200);
     auto path = std::filesystem::path(data) / "advanced/mqtt.yaml";
     REQUIRE(YAML::LoadFile(path)["password"].as<std::string>() == "secret word");
     REQUIRE((std::filesystem::status(path).permissions() & std::filesystem::perms::others_read)
             == std::filesystem::perms::none);
+    REQUIRE(put({{"enabled", false}}).result_int() == 200);
+    REQUIRE(status() == "disabled");
 }
 
 TEST_CASE_METHOD(Fixture, "Ten live diagnostic phases export only safe configuration and stats") {
@@ -681,6 +688,21 @@ TEST_CASE_METHOD(Standalone, "Standalone audio discovery is read-only even with 
     REQUIRE_FALSE(std::filesystem::exists(std::filesystem::path(data) / "advanced"));
 }
 
+TEST_CASE_METHOD(Fixture, "USB HID opt-in persists through other device edits") {
+    auto key = json::parse(get("/api/devices").body()).front().at("key").get<std::string>();
+    auto device = "/api/devices/" + key;
+    auto status = [&] { return json::parse(get(device + "/hid-status").body()); };
+    REQUIRE(status().at("enabled") == false);
+    auto toggle = device + "/hid-buttons";
+    REQUIRE(get(toggle, false, http::verb::put, R"({"enabled":1})").result_int() == 400);
+    REQUIRE(get(toggle, false, http::verb::put, R"({"enabled":true})").result_int() == 200);
+    REQUIRE(get(device, false, http::verb::put, R"({"alias":"Desk"})").result_int() == 200);
+    REQUIRE(status().at("enabled") == true);
+    REQUIRE(status().at("connected") == false);
+    REQUIRE(get(toggle, false, http::verb::put, R"({"enabled":false})").result_int() == 200);
+    REQUIRE(status().at("enabled") == false);
+}
+
 TEST_CASE_METHOD(Fixture, "Saving card and device limits reports whether they are enforced") {
     bool advanced = false;
     SECTION("Basic saves limits without changing the volume") {}
@@ -894,6 +916,7 @@ TEST_CASE_METHOD(Fixture, "WebSockets send status updates and filtered live logs
         socket.handshake("localhost", "/ws/status");
         auto status = read_message(socket);
         REQUIRE(status["mode"] == "basic");
+        REQUIRE(status["mqtt"]["status"] == "disabled");
         REQUIRE(status["players"].is_array());
         REQUIRE(read_message(socket)["uptime_seconds"] >= 1);
     }

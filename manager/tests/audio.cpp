@@ -80,6 +80,49 @@ struct AudioManager : Directory {
 };
 }
 
+TEST_CASE("HID routes a promoted player only to the current Pulse default output") {
+    auto audio = MockAudioBackend().snapshot();
+    const auto& dac = audio.sinks.front();
+    auto key = sink_id(audio, dac).key;
+    REQUIRE(hid_matches_output(audio, key, ""));
+    audio.default_sink = audio.sinks.back().name;
+    REQUIRE_FALSE(hid_matches_output(audio, key, ""));
+    REQUIRE(hid_matches_output(audio, sink_id(audio, audio.sinks.back()).key, ""));
+    REQUIRE(hid_matches_output(audio, key, dac.name));
+    REQUIRE(hid_matches_output(audio, key, key));
+    audio.default_sink.clear();
+    REQUIRE_FALSE(hid_matches_output(audio, key, ""));
+}
+
+TEST_CASE_METHOD(AudioManager, "MQTT commands wait for startup, run in order and continue after failure") {
+    using namespace std::chrono_literals;
+    Instance player;
+    player.id = player.name = player.identity_guid = "desk";
+    player.enabled = false;
+    store.save({{player.id, player}}, false);
+    AtomicYaml::write(paths.config().parent_path() / "triggers.yaml",
+        YAML::Load("enabled: true\nboards: [{id: 'VIRTUAL:12345678', type: virtual, channel_count: 1}]"));
+    std::vector<bool> changes;
+    manager->start([&] {
+        const auto& boards = manager->trigger_state().at("boards");
+        if (boards.empty()) return;
+        bool on = boards.front().at("channels").front().at("override");
+        if (changes.empty() || changes.back() != on) changes.push_back(on);
+    });
+    auto path = "/api/triggers/boards/VIRTUAL:12345678/1/override";
+    manager->enqueue_mqtt({"POST", "/api/players/desk/restart", nlohmann::json::object()});
+    manager->enqueue_mqtt({"PUT", path, {{"enabled", true}}});
+    manager->enqueue_mqtt({"POST", "/api/players/missing/restart", nlohmann::json::object()});
+    manager->enqueue_mqtt({"PUT", path, {{"enabled", false}}});
+    auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (changes.size() < 3) REQUIRE(io.run_one_until(deadline) == 1);
+    REQUIRE(changes == std::vector<bool>{false, true, false});
+    REQUIRE(supervisor.managed("desk"));
+    auto failures = logs->recent({"error", "mqtt", ""});
+    REQUIRE(failures.size() == 1);
+    REQUIRE(failures.front().message.find("/api/players/missing/restart failed (status 404)") != std::string::npos);
+}
+
 TEST_CASE_METHOD(AudioManager, "Launch checks saved formats against the current card profile") {
     auto snapshot = audio->snapshot();
     Instance p;

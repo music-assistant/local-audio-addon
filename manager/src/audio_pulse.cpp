@@ -137,7 +137,13 @@ public:
             || !sinks.complete
             || !wait(lock, pa_context_get_source_info_list(context_, collect<pa_source_info, Source>, &sources))
             || !sources.complete) return {};
-        return {std::move(cards.items), std::move(sinks.items), std::move(sources.items), true};
+        std::string default_sink;
+        wait(lock, pa_context_get_server_info(context_,
+            [](pa_context*, const pa_server_info* info, void* data) {
+                if (info) *static_cast<std::string*>(data) = text(info->default_sink_name);
+            }, &default_sink));
+        return {std::move(cards.items), std::move(sinks.items), std::move(sources.items), true,
+                std::move(default_sink)};
     }
 
     std::optional<uint32_t> load_module(const std::string& name, const std::string& args) override {
@@ -392,14 +398,16 @@ private:
                 // Let the instance manager see removals even on a quick unplug/replug.
                 // It debounces the restart, not the transition to WaitingForDevice.
                 auto facility = event & PA_SUBSCRIPTION_EVENT_FACILITY_MASK;
-                if ((facility == PA_SUBSCRIPTION_EVENT_SINK || facility == PA_SUBSCRIPTION_EVENT_SOURCE) &&
-                    (event & PA_SUBSCRIPTION_EVENT_TYPE_MASK) != PA_SUBSCRIPTION_EVENT_CHANGE &&
-                    self.changed_)
+                bool topology = (facility == PA_SUBSCRIPTION_EVENT_SINK ||
+                                 facility == PA_SUBSCRIPTION_EVENT_SOURCE) &&
+                                (event & PA_SUBSCRIPTION_EVENT_TYPE_MASK) != PA_SUBSCRIPTION_EVENT_CHANGE;
+                if ((topology || facility == PA_SUBSCRIPTION_EVENT_SERVER) && self.changed_)
                     boost::asio::post(self.worker_, self.changed_);
                 else self.debounce();
             }, this);
         constexpr auto mask = static_cast<pa_subscription_mask_t>(
-            PA_SUBSCRIPTION_MASK_CARD | PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE);
+            PA_SUBSCRIPTION_MASK_CARD | PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE |
+            PA_SUBSCRIPTION_MASK_SERVER);
         bool ok = false;
         subscribed_ = wait(lock, pa_context_subscribe(context_, mask, success, &ok)) && ok && ready();
         return subscribed_;

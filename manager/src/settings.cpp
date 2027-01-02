@@ -37,10 +37,10 @@ static bool valid(const json& values, bool mqtt) {
                values.at("base_player_port") != values.at("base_source_port");
     auto& host = values.at("host").get_ref<const std::string&>();
     if (!in_range(values.at("port"), 1, 65535) || (values.at("enabled") && host.empty()) ||
-        host.find_first_of(" \t/@?#") != host.npos) return false;
+        host.find_first_of(" \t\r\n/@?#\0", 0, 9) != host.npos) return false;
     for (auto key : {"discovery_prefix", "base_topic"}) {
         auto& topic = values.at(key).get_ref<const std::string&>();
-        if (topic.empty() || topic.find_first_of("+#") != topic.npos) return false;
+        if (topic.empty() || topic.find_first_of("+#\r\n\0", 0, 5) != topic.npos) return false;
     }
     return true;
 }
@@ -58,10 +58,7 @@ static AudioResponse settings_failure(LogStore& logs, const fs::path& file, bool
     return {503, {{"error", "Cannot read or save configuration"}}};
 }
 
-boost::asio::awaitable<AudioResponse> settings_request(LogStore& logs, fs::path config,
-                                                       std::string path, std::optional<json> update) try {
-    bool mqtt = path != "/api/settings";
-    if (mqtt) config.replace_filename("mqtt.yaml");
+static YAML::Node load_settings(const fs::path& config) {
     if (fs::is_symlink(config.parent_path()) || fs::is_symlink(config))
         throw SettingsError("Refusing a symbolic link");
     bool exists = fs::exists(config);
@@ -74,23 +71,52 @@ boost::asio::awaitable<AudioResponse> settings_request(LogStore& logs, fs::path 
         if (input.bad()) throw std::system_error(errno, std::generic_category());
     }
     if (!node.IsNull() && !node.IsMap()) throw SettingsError("Expected a YAML mapping");
-    if (!exists && !mqtt) node["advanced_mode"] = false;
+    return node;
+}
 
-    json values = {{"reset_sinks", true},
-                   {"base_player_port", 8928}, {"base_source_port", 8950}};
-    if (mqtt) values = {{"enabled", false}, {"host", ""}, {"port", 1883}, {"username", ""},
+static json mqtt_values(const YAML::Node& node, bool environment) {
+    json values = {{"enabled", false}, {"host", ""}, {"port", 1883}, {"username", ""},
                         {"password", ""}, {"use_tls", false}, {"discovery_prefix", "homeassistant"},
                         {"base_topic", "local_audio"}};
     for (auto& [key, value] : values.items()) {
-        auto saved = node[key];
+        std::string name = "MQTT_" + key;
+        for (auto& c : name) c = std::toupper(static_cast<unsigned char>(c));
+        auto env = environment ? std::getenv(name.c_str()) : nullptr;
+        auto saved = env ? YAML::Node(env) : node[key];
         if (!saved || saved.IsNull()) continue;
-        if (mqtt && key != "password" && saved.is(node["password"]))
+        if (!env && key != "password" && node["password"] && saved.is(node["password"]))
             throw SettingsError("Credential alias in public field");
-        if (value.is_boolean()) value = saved.as<bool>();
+        if (value.is_boolean() && env && (saved.Scalar() == "0" || saved.Scalar() == "1"))
+            value = saved.Scalar() == "1";
+        else if (value.is_boolean()) value = saved.as<bool>();
         else if (value.is_number()) value = saved.as<int>();
         else value = saved.as<std::string>();
     }
+    return values;
+}
+
+json mqtt_config(const fs::path& file) {
+    auto values = mqtt_values(load_settings(file), true);
+    if (!valid(values, true)) throw SettingsError("Invalid MQTT configuration");
+    return values;
+}
+
+boost::asio::awaitable<AudioResponse> settings_request(LogStore& logs, fs::path config,
+                                                       std::string path, std::optional<json> update) try {
+    bool mqtt = path != "/api/settings";
+    if (mqtt) config.replace_filename("mqtt.yaml");
+    auto node = load_settings(config);
+    json values;
+    if (mqtt) values = mqtt_values(node, false);
     if (!mqtt) {
+        if (!fs::exists(config)) node["advanced_mode"] = false;
+        values = {{"reset_sinks", true}, {"base_player_port", 8928}, {"base_source_port", 8950}};
+        for (auto& [key, value] : values.items()) {
+            auto saved = node[key];
+            if (!saved || saved.IsNull()) continue;
+            if (value.is_boolean()) value = saved.as<bool>();
+            else value = saved.as<int>();
+        }
         auto ms = read_buffer_ms(node);
         values["buffer_ms"] = ms ? json(*ms) : json(nullptr);
     }
@@ -119,10 +145,6 @@ boost::asio::awaitable<AudioResponse> settings_request(LogStore& logs, fs::path 
         }
         if (!valid(values, mqtt)) co_return AudioResponse{400};
         AtomicYaml::write(config, node, mqtt);
-    }
-    if (path == "/api/mqtt/status") {
-        std::string status = values.at("enabled") ? "configured-pending" : "disabled";
-        co_return AudioResponse{200, {{"status", status}}};
     }
     if (mqtt) {
         values["password_set"] = values.at("password") != "";

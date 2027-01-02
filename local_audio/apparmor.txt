@@ -33,6 +33,8 @@ profile local_audio flags=(attach_disconnected,mediate_deleted) {
   /dev/bus/usb/** rw,
   /sys/class/** r,
   /sys/devices/** r,
+  /dev/input/ r,
+  /dev/input/event* r,
 
   # s6 supervises the three services and passes on a container stop. The stop
   # signal arrives from the unconfined container runtime, which the base

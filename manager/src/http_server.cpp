@@ -34,6 +34,7 @@ json HttpServer::status() const {
     return {{"version", MANAGER_VERSION},
             {"mode", advanced_.mode()},
             {"startup", advanced_.startup()},
+            {"mqtt", mqtt_.status()},
             {"triggers", advanced_.trigger_state()},
             {"triggers_ready", advanced_.triggers_ready()},
             {"trigger_error", advanced_.trigger_error()},
@@ -176,7 +177,15 @@ HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr
       supervisor_(supervisor ? std::move(supervisor) :
                   std::make_shared<ProcessSupervisor>(io, logs_, [](int) {})),
       acceptor_(io, {asio::ip::make_address(config_.host), config_.port}),
-      advanced_(io, config_, *supervisor_, audio_worker_, audio_, logs_) {
+      advanced_(io, config_, *supervisor_, audio_worker_, audio_, logs_),
+      mqtt_(io, [this](const MqttTopics& topics) {
+          json state{{"mode", advanced_.mode()}, {"ingress_only", config_.ingress_only},
+                     {"mock_hardware", config_.mock_hardware},
+                     {"ready", basic_mode() || advanced_.triggers_ready()}, {"triggers", advanced_.trigger_state()}};
+          return discover(topics, state, players());
+      }, [this](MqttCommand cmd) {
+          if (config_.ingress_only) advanced_.enqueue_mqtt(std::move(cmd));
+      }) {
     auto notify = [this, &io, viewers = viewers_](bool hardware) {
         asio::post(io, [this, viewers, hardware] {
             advanced_.changed(hardware);
@@ -195,6 +204,7 @@ HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr
         for (auto& viewer : *viewers)
             if (auto stream = viewer.lock()) stream->progress();
     });
+    mqtt_.reload(config_.config().parent_path() / "mqtt.yaml");
     accept();
 }
 
@@ -262,7 +272,10 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
         else if (path == "/api/logs" && method == http::verb::delete_) {
             logs_->clear();
             response.body() = "{}";
-        } else if (path == "/api/settings" || path == "/api/mqtt" || path == "/api/mqtt/status" ||
+        } else if (path == "/api/mqtt/status") {
+            if (method != http::verb::get) response.result(http::status::method_not_allowed);
+            else response.body() = mqtt_.status().dump();
+        } else if (path == "/api/settings" || path == "/api/mqtt" ||
                  path.starts_with("/api/mode/") || path == "/api/players" ||
                  path.starts_with("/api/players/") || path == "/api/line-ins" ||
                  path.starts_with("/api/line-ins/") || path == "/api/triggers" ||
@@ -272,6 +285,9 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
                     path.starts_with("/api/triggers/") ? decode(path) : std::string(path),
                     split == target.npos ? "" : decode(target.substr(split + 1)),
                     request.body());
+                if (result.status == 200 && ((path == "/api/mqtt" && method == http::verb::put) ||
+                                              path == "/api/mode/reset"))
+                    mqtt_.reload(config_.config().parent_path() / "mqtt.yaml");
                 response.result(result.status);
                 if (result.no_store) response.set(http::field::cache_control, "no-store");
                 response.body() = result.body.dump(-1, ' ', false, json::error_handler_t::replace);

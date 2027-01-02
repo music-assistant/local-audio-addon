@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Radio, RotateCcw, Settings2 } from '@lucide/vue'
-import { request } from '../lib/api'
+import { request, type MqttStatus } from '../lib/api'
 import { useAudioAction } from '../composables/useAudio'
 import { useManager } from '../composables/useManagerStream'
 import DiagnosticsDialog from '../components/DiagnosticsDialog.vue'
@@ -29,7 +29,7 @@ interface Mqtt {
   discovery_prefix: string
   base_topic: string
 }
-type MqttStatus = { status: 'disabled' | 'configured-pending' }
+const mqttLabels = { disabled: 'Disabled', connecting: 'Connecting', connected: 'Connected', error: 'Error' }
 
 const { status } = useManager()
 const { locked, busy, error, run } = useAudioAction()
@@ -37,6 +37,16 @@ const disabled = computed(() => locked.value || busy.value)
 const settings = ref<Settings>()
 const mqtt = ref<Mqtt>()
 const mqttStatus = ref<MqttStatus>()
+watch(() => status.value?.mqtt, live => {
+  if (live) mqttStatus.value = live
+}, { immediate: true })
+
+async function refreshMqttStatus() {
+  const previous = status.value?.mqtt
+  const result = await request<MqttStatus>('mqtt/status')
+  if (previous === status.value?.mqtt) mqttStatus.value = result
+}
+
 const password = ref('')
 const resetOpen = ref(false)
 const archive = ref(true)
@@ -48,8 +58,8 @@ const bufferKiB = computed(() =>
 async function load() {
   error.value = ''
   try {
-    [settings.value, mqtt.value, mqttStatus.value] = await Promise.all([
-      request<Settings>('settings'), request<Mqtt>('mqtt'), request<MqttStatus>('mqtt/status'),
+    [settings.value, mqtt.value] = await Promise.all([
+      request<Settings>('settings'), request<Mqtt>('mqtt'), refreshMqttStatus(),
     ])
   } catch (e) { error.value = String(e) }
 }
@@ -73,7 +83,7 @@ function saveMqtt() {
     const body = password.value ? { ...fields, password: password.value } : fields
     mqtt.value = await request<Mqtt>('mqtt', body, 'PUT')
     password.value = ''
-    mqttStatus.value = await request<MqttStatus>('mqtt/status')
+    await refreshMqttStatus()
     saved.value = 'MQTT configuration saved.'
   }, false)
 }
@@ -125,8 +135,12 @@ function reset() {
     <form class="space-y-4" @submit.prevent="saveMqtt" @input="saved = ''">
       <div class="row flex-wrap">
         <label class="row"><Switch v-model="mqtt.enabled" aria-label="Enable MQTT" :disabled="disabled" />Enable MQTT</label>
-        <Badge :label="mqttStatus?.status" />
         <label class="row"><Switch v-model="mqtt.use_tls" :disabled="disabled" />Use TLS</label>
+      </div>
+      <div v-if="mqttStatus" role="status" class="row flex-wrap">
+        <Badge :label="mqttLabels[mqttStatus.status]" />
+        <code v-if="mqttStatus.broker">{{ mqttStatus.broker }}</code>
+        <span v-if="mqttStatus.status === 'error' && mqttStatus.error" class="notice">{{ mqttStatus.error }}</span>
       </div>
       <div class="grid gap-3 sm:grid-cols-2">
         <label>Host<Input v-model="mqtt.host" class="w-full" :required="mqtt.enabled" :disabled="disabled" /></label>
