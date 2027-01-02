@@ -214,8 +214,10 @@ struct FakeControl {
     std::atomic<bool> pending{true}, played{};
     std::mutex mutex;
     std::vector<std::string> commands;
+    std::string state;
     std::jthread thread;
-    explicit FakeControl(std::string path) : listener(io, Local::endpoint(path)) {
+    explicit FakeControl(std::string path, std::string state = "unknown")
+        : listener(io, Local::endpoint(path)), state(std::move(state)) {
         accept();
         thread = std::jthread([this] { io.run(); });
     }
@@ -231,6 +233,7 @@ struct FakeControl {
             if (request == "play\n") played = true;
             if (request == "status-kv\n") {
                 reply += "connected=1\npairing_psk=secret\npairing_token=secret\n";
+                reply += "state=" + state + "\n";
                 reply += pending ? "pairing_code=012345\npaired_servers=0\n" : "paired_servers=1\n";
             } else {
                 std::lock_guard lock(mutex);
@@ -316,26 +319,47 @@ TEST_CASE_METHOD(Fixture, "Line-in PIN is private, temporary and only pending re
     REQUIRE_FALSE(fs::exists(dir));
 }
 
-TEST_CASE_METHOD(Fixture, "A missing device waits, debounces reappearance and resumes only by opt-in") {
+TEST_CASE_METHOD(Fixture, "Hotplug resumes only previously playing players that opted in") {
     using namespace std::chrono_literals;
+    std::ofstream(std::filesystem::path(data) / "basic.conf") <<
+        "pairing-token-endpoint = 127.0.0.1:8931\n";
     REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
     auto device = json::parse(get("/api/devices").body()).front();
     auto path = "/api/cards/" + device["key"].get<std::string>() + "/profile";
+    auto dir = std::string(data) + "/run/socket/";
+    FakeControl playing(dir + "music.sock", "playing"), paused(dir + "paused.sock", "paused"),
+        idle(dir + "idle.sock"), disabled(dir + "disabled.sock", "playing");
+    playing.pending = false;
+    auto stats = [&](const std::string& id) {
+        return json::parse(get("/api/players/" + id + "/stats").body());
+    };
+    auto create = [&](std::string id) {
+        json request = {{"name",id},{"id",id},{"device",device["key"]},{"auto_resume",id != "disabled"}};
+        REQUIRE(get("/api/players", false, http::verb::post, request.dump()).result_int() == 201);
+    };
+    for (auto id : {"music", "paused", "idle", "disabled"}) create(id);
+    auto wait = [](auto condition) {
+        for (int i = 0; i < 60 && !condition(); ++i) std::this_thread::sleep_for(25ms);
+        REQUIRE(condition());
+    };
+    for (auto id : {"music", "paused", "idle", "disabled"})
+        wait([&] { return stats(id)["connected"] == true; });
+    REQUIRE_FALSE(stats("music").contains("pairing_port"));
     REQUIRE(get(path, false, http::verb::put, R"({"profile_name":"off"})").result_int() == 200);
-    FakeControl control(std::string(data) + "/run/socket/usb.sock");
-    control.pending = false;
-    json request = {{"name","Desk"},{"id","usb"},{"device",device["key"]},{"auto_resume",true}};
-    auto created = get("/api/players", false, http::verb::post, request.dump());
-    REQUIRE(created.result_int() == 201);
-    auto stats = [&] { return json::parse(get("/api/players/usb/stats").body()); };
-    REQUIRE(stats()["state"] == "WaitingForDevice");
+    wait([&] { return stats("paused")["running"] == false; });
+    FakeControl cold(dir + "cold.sock");
+    create("cold");
+    REQUIRE(stats("cold")["state"] == "WaitingForDevice");
     REQUIRE(get(path, false, http::verb::put, R"({"profile_name":"output:analog-stereo"})").result_int() == 200);
     std::this_thread::sleep_for(1100ms);
-    REQUIRE(stats()["running"] == false);
-    for (int i = 0; i < 40 && !control.played; ++i) std::this_thread::sleep_for(50ms);
-    REQUIRE(control.played.load());
-    REQUIRE(stats()["running"] == true);
-    REQUIRE_FALSE(stats().contains("pairing_port"));
+    REQUIRE(stats("music")["running"] == false);
+    for (auto id : {"music", "paused", "idle", "disabled", "cold"})
+        wait([&] { return stats(id)["connected"] == true; });
+    wait([&] { return playing.played.load(); });
+    REQUIRE_FALSE(paused.played.load());
+    REQUIRE_FALSE(idle.played.load());
+    REQUIRE_FALSE(disabled.played.load());
+    REQUIRE_FALSE(cold.played.load());
 }
 
 TEST_CASE_METHOD(Standalone, "Standalone denies custom sink mutations and legacy scans") {

@@ -289,6 +289,15 @@ void ProcessSupervisor::poll(Child& child, std::chrono::milliseconds delay) {
     });
 }
 
+bool ProcessSupervisor::playing(const std::string& id) const {
+    auto it = children_.find(id);
+    if (it == children_.end() || !it->second->pid) return false;
+    const auto& status = it->second->status;
+    if (!status.connected) return false;
+    if (status.state.empty() || status.state == "unknown") return status.streaming;
+    return status.state == "playing" || status.state.starts_with("playing (speed ");
+}
+
 json ProcessSupervisor::players() const {
     auto players = json::array();
     for (auto& [id, child] : children_) {

@@ -36,6 +36,7 @@ public:
     void start(ManagedProcessSpec spec);
     boost::asio::awaitable<void> stop(std::string id);
     bool managed(const std::string& id) const { return children_.contains(id); }
+    bool playing(const std::string& id) const;
     void stop_all();
     nlohmann::json players() const;
     nlohmann::json basic_summary() const;

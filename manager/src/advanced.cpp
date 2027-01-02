@@ -159,6 +159,7 @@ awaitable<void> Advanced::reconcile() {
     for (auto& [id, p] : items_) {
         if (!p.enabled) continue;
         if (missing(devices_, p)) {
+            if (!p.waiting) p.resume_pending = p.auto_resume && supervisor_.playing(id);
             p.ready_at.reset();
             p.waiting = true;
             co_await supervisor_.stop(id);
@@ -168,7 +169,6 @@ awaitable<void> Advanced::reconcile() {
                 next = std::min(next, *p.ready_at);
                 continue;
             }
-            p.resume_pending = p.auto_resume;
             try { launch(p); }
             catch (const std::exception&) { failure(std::current_exception(), id); }
         }
@@ -200,7 +200,7 @@ void Advanced::status(const std::string& id, const PlayerStatusKv& status) {
         try { store_.save(items_, false); }
         catch (const std::exception&) { failure(std::current_exception(), id); }
     }
-    if (p.resume_pending && status.connected) {
+    if (p.auto_resume && p.resume_pending && status.connected) {
         p.resume_pending = false;
         asio::co_spawn(io_, ControlSocket::send_command(store_.socket(p), "play"), asio::detached);
     }
@@ -390,6 +390,7 @@ awaitable<AudioResponse> Advanced::mutate(std::string method, std::string path, 
         p.paired = items_.at(id).paired;
         p.pairing_port = items_.at(id).pairing_port;
     }
+    if (action != "auto-resume" || !p.auto_resume) p.resume_pending = false;
     auto next = items_;
     next[id] = p;
     try { store_.allocate(next); }
