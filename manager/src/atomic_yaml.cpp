@@ -5,8 +5,20 @@
 
 namespace manager {
 bool AtomicYaml::advanced(const std::filesystem::path& path) {
-    std::error_code ec;
-    return std::filesystem::is_regular_file(path, ec);
+    if (!std::filesystem::exists(std::filesystem::symlink_status(path))) return false;
+    if (!std::filesystem::is_regular_file(path))
+        throw std::runtime_error("config.yaml is not a regular file");
+    try {
+        // Older installations used the file itself as the mode marker.
+        const auto config = YAML::LoadFile(path);
+        if (config.IsNull()) return true;
+        if (!config.IsMap()) throw std::runtime_error("Expected a mapping in config.yaml");
+        return !config["advanced_mode"] || config["advanced_mode"].as<bool>();
+    } catch (const YAML::BadFile&) {
+        throw std::runtime_error("Cannot read config.yaml");
+    } catch (const YAML::Exception& error) {
+        throw std::runtime_error("Invalid config.yaml at line " + std::to_string(error.mark.line + 1));
+    }
 }
 
 void AtomicYaml::write(const std::filesystem::path& path, const YAML::Node& node,

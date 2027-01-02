@@ -1,8 +1,14 @@
 #include "http_server.h"
+#include "trigger_events.h"
 #include <boost/asio/signal_set.hpp>
 #include <iostream>
 
 int main(int argc, char** argv) try {
+    if (argc == 4 && std::string_view(argv[1]) == "--trigger") {
+        if (auto path = std::getenv("LOCAL_AUDIO_EVENTS"))
+            manager::TriggerEvents::send(path, argv[2], argv[3]);
+        return 0;
+    }
     auto config = manager::ConfigPaths::parse(argc, argv);
     boost::asio::io_context io(1);
     boost::asio::signal_set signals(io, SIGTERM, SIGINT);
@@ -25,7 +31,7 @@ int main(int argc, char** argv) try {
         std::cerr << "local-audio-manager: warning: " << warning << '\n';
         logs->append({{}, "warn", "startup", "manager", warning});
     }
-    if (!config.basic_conf.empty())
+    if (!config.basic_conf.empty() && (!server || server->basic_mode()))
         supervisor->start(std::move(config.basic));
     io.run();
     return result;

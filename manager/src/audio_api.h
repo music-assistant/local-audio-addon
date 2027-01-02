@@ -1,11 +1,17 @@
 #pragma once
 #include "device_store.h"
+#include "alsa_capabilities.h"
 #include <nlohmann/json.hpp>
 
 namespace manager {
 struct AudioResponse {
     unsigned status;
     nlohmann::json body = nlohmann::json::object();
+    bool no_store{};
+};
+struct Inventory {
+    AudioSnapshot audio;
+    std::map<std::string, Capabilities> formats;
 };
 class AudioApi {
     std::filesystem::path config_, default_pa_;
@@ -25,7 +31,9 @@ public:
     AudioApi(std::filesystem::path config, std::unique_ptr<IAudioBackend> backend,
              bool mock, std::function<void()> changed, std::shared_ptr<LogStore> logs,
              std::filesystem::path default_pa = "/etc/pulse/default.pa");
-    void apply_saved_settings();
+    using Phase = std::function<void(std::string)>;
+    void apply_saved_settings(Phase phase = {}, bool reset = false);
+    Inventory inventory();
     AudioResponse request(std::string_view method, std::string_view path, std::string_view body);
 };
 }

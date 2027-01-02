@@ -2,12 +2,35 @@
 #include "audio_api.h"
 #include "device_store.h"
 #include "log_store.h"
+#include "instances.h"
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
 #include <unistd.h>
 
 using namespace manager;
 namespace fs = std::filesystem;
+
+TEST_CASE("Format preferences preserve hardware channels and clamp remaps") {
+    for (unsigned channels : {6, 8}) {
+        Capabilities caps{{44100,48000}, {16,24,32}, channels, false};
+        auto native = format_catalog(caps, false);
+        auto suffix = std::to_string(channels);
+        REQUIRE(std::ranges::find(native, "flac:48000:24:" + suffix) != native.end());
+        REQUIRE(std::ranges::find(native, "pcm:44100:32:" + suffix) != native.end());
+        for (auto& format : native) {
+            REQUIRE_FALSE(format.starts_with("opus"));
+            REQUIRE_FALSE(format.starts_with("flac:48000:32"));
+        }
+        auto stereo = format_catalog(caps, true);
+        REQUIRE(stereo.back() == "opus:48000:16:2");
+        for (auto& format : stereo) REQUIRE(format.ends_with(":2"));
+        caps.channels = 1;
+        REQUIRE(format_catalog(caps, true).back() == "opus:48000:16:1");
+        caps.inferred = true;
+        REQUIRE(format_catalog(caps, true) == Formats{"pcm:48000:16:1"});
+    }
+    REQUIRE(pulse_format("flac:48000:24:8,pcm:44100:16:8") == "flac:48000:24:2,pcm:44100:16:2");
+}
 
 namespace {
 struct Directory {
@@ -33,6 +56,24 @@ TEST_CASE_METHOD(Directory, "Audio requests distinguish unreachable servers from
     REQUIRE(response.status == 200);
     REQUIRE(response.body == nlohmann::json::array());
     REQUIRE(api.request("PUT", "/api/devices/missing", "{}").status == 404);
+}
+
+TEST_CASE_METHOD(Directory, "Explicit Basic Mode ignores the old file marker and refuses live changes") {
+    auto config = dir / "config.yaml";
+    std::ofstream(config) << "advanced_mode: false\n";
+    auto backend = std::make_unique<MockAudioBackend>();
+    auto& mock = *backend;
+    AudioApi api(config, std::move(backend), true, [] {}, std::make_shared<LogStore>());
+    auto key = api.request("GET", "/api/cards", "").body.front()["key"].get<std::string>();
+    auto path = "/api/cards/" + key;
+    REQUIRE(api.request("PUT", path + "/profile", R"({"profile_name":"off"})").status == 409);
+    REQUIRE(api.request("PUT", path + "/mute", R"({"muted":true})").status == 409);
+    REQUIRE(api.request("PUT", path + "/max-volume", R"({"max_volume":10})").status == 200);
+    api.apply_saved_settings();
+    auto audio = mock.snapshot();
+    REQUIRE(audio.sinks.size() == 2);
+    REQUIRE_FALSE(audio.sinks.front().muted);
+    REQUIRE(audio.sinks.front().volume == 75);
 }
 
 TEST_CASE_METHOD(Directory, "Only overlapping tones are conflicts; backend failures log and return 503") {

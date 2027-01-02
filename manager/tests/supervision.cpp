@@ -4,13 +4,25 @@
 #include <boost/asio/read_until.hpp>
 #include <boost/asio/use_future.hpp>
 #include <boost/asio/write.hpp>
+#include <boost/io/ios_state.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <iostream>
+#include <sstream>
 #include <sys/wait.h>
 
 namespace asio = boost::asio;
 using namespace manager;
 using namespace std::chrono_literals;
 using Local = asio::local::stream_protocol;
+
+TEST_CASE("Crash backoff is per instance, bounded and reset after a stable minute") {
+    CrashBackoff first, second;
+    for (auto expected : {5s, 10s, 20s, 40s, 60s, 60s})
+        REQUIRE(first.next(1s) == expected);
+    REQUIRE(second.next(1s) == 5s);
+    REQUIRE(first.next(59s) == 60s);
+    REQUIRE(first.next(60s) == 5s);
+}
 
 TEST_CASE("Control socket reads a complete reply and bounds stalled requests") {
     asio::io_context io;
@@ -43,6 +55,8 @@ TEST_CASE("Control socket reads a complete reply and bounds stalled requests") {
         REQUIRE(status.output_delay_ms == -20);
         REQUIRE(status.raw.at("future") == "a=b");
         auto serialized = status.json();
+        REQUIRE(status.pending_pin == "012345");
+        REQUIRE(serialized.dump().find("012345") == std::string::npos);
         REQUIRE_FALSE(serialized.contains("pairing_code"));
         for (auto key : {"pairing_code", "server_pairing_token_value", "pairing_psk_backup"}) {
             REQUIRE_FALSE(status.raw.contains(key));
@@ -82,19 +96,55 @@ TEST_CASE("Supervisor drains both pipes, reaps children and propagates failures"
     spec.executable = "/bin/sh";
     spec.env_overrides["PLAYER"] = "Desk";
     spec.args = {"-c", "echo \"$PLAYER\"; printf 'last error' >&2; exit 42"};
-    SECTION("pairing credentials never reach stored or live web logs") {
-        std::vector<std::string> live;
-        logs->subscribe([&](const LogEntry& entry) { live.push_back(entry.message); });
-        spec.args = {"-c", "echo 'Provisioned Pairing PSK: secret'; "
-                           "echo 'Pairing token, keep private: secret' >&2; "
-                           "echo 'Pairing code: 012345' >&2"};
+    auto capture_stderr = [&] {
+        std::ostringstream container;
+        boost::io::ios_rdbuf_saver restore(std::cerr, container.rdbuf());
         supervisor.start(spec);
         io.run_for(2s);
+        return container.str();
+    };
+    SECTION("manual pairing is visible only in player container logs") {
+        SECTION("player") {}
+        SECTION("line-in") { spec.redact_pairing_stderr = true; }
+        std::vector<std::string> live;
+        logs->subscribe([&](const LogEntry& entry) { live.push_back(entry.message); });
+        spec.args = {"-c", "echo 'Provisioned Pairing PSK: abc'; "
+                           "echo 'No server is paired yet. Pairing token, keep private: abc' >&2; "
+                           "echo 'Pairing code: 012345' >&2; "
+                           "echo 'PIN: 654321'; echo 'password=abc'; echo 'secret=abc'; "
+                           "echo 'access_token=abc'"};
+        auto container = capture_stderr();
         REQUIRE(result == 0);
-        REQUIRE(live.size() == 3);
-        REQUIRE(logs->recent().size() == 3);
+        REQUIRE(live.size() == 7);
+        REQUIRE(logs->recent().size() == live.size());
         for (auto& line : live) REQUIRE(line == "[pairing credentials omitted]");
         for (auto& entry : logs->recent()) REQUIRE(entry.message == "[pairing credentials omitted]");
+        std::istringstream lines(container);
+        std::vector<std::string> visible;
+        for (std::string line; std::getline(lines, line);)
+            if (line != "[pairing credentials omitted]") visible.push_back(line);
+        if (spec.redact_pairing_stderr) REQUIRE(visible.empty());
+        else REQUIRE(visible == std::vector<std::string>{
+            "No server is paired yet. Pairing token, keep private: abc", "Pairing code: 012345"});
+    }
+    SECTION("only URL authority userinfo is sensitive, including in a second URL") {
+        spec.args = {"-c", "echo 'http://172.30.32.1:8929/'; "
+                           "echo 'Avahi <http://0pointer.de/blog/>'; "
+                           "echo 'http://host/@path http://host?to=@query http://host#@fragment'; "
+                           "echo 'ws://user:pass@host/path'; "
+                           "echo 'http://host/ then https://user@host'; "
+                           "echo 'Serving the pairing token on http://127.0.0.1:8931/ until a server pairs'"};
+        auto container = capture_stderr();
+        REQUIRE(result == 0);
+        const std::string expected =
+            "http://172.30.32.1:8929/\nAvahi <http://0pointer.de/blog/>\n"
+            "http://host/@path http://host?to=@query http://host#@fragment\n"
+            "[pairing credentials omitted]\n[pairing credentials omitted]\n";
+        REQUIRE(container == expected +
+                "Serving the pairing token on http://127.0.0.1:8931/ until a server pairs\n");
+        std::string stored;
+        for (auto& entry : logs->recent()) stored += entry.message + "\n";
+        REQUIRE(stored == expected + "[pairing credentials omitted]\n");
     }
     SECTION("fatal exit") {
         supervisor.start(spec);

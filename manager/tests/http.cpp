@@ -1,4 +1,8 @@
 #include "http_server.h"
+#include "atomic_yaml.h"
+#include <boost/asio/local/stream_protocol.hpp>
+#include <boost/asio/read_until.hpp>
+#include <boost/asio/write.hpp>
 #include <boost/beast/core.hpp>
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
@@ -17,15 +21,31 @@ using nlohmann::json;
 
 template<bool Ingress>
 struct HttpFixture {
+    using Setup = std::function<void(const std::filesystem::path&)>;
+    explicit HttpFixture(Setup setup = {}) : setup(std::move(setup)) {}
+    Setup setup;
     asio::io_context io, client;
     std::shared_ptr<manager::LogStore> logs = std::make_shared<manager::LogStore>();
     char data[32] = "/tmp/manager-http-XXXXXX";
     std::shared_ptr<manager::ProcessSupervisor> supervisor =
         std::make_shared<manager::ProcessSupervisor>(io, logs, [](int) {});
-    manager::HttpServer server{io, {.port = 0, .data = mkdtemp(data),
+    manager::ManagedProcessSpec player() {
+        if (setup) setup(data);
+        manager::ManagedProcessSpec spec;
+        spec.id = spec.name = "basic";
+        spec.executable = std::string(data) + "/fake-player";
+        manager::AtomicYaml::write_text(spec.executable,
+            "#!/bin/sh\necho 'Pairing code: 012345' >&2\nexec sleep 60\n", 0700);
+        spec.state_dir = std::filesystem::path(data) / "state";
+        spec.control_socket = std::filesystem::path(data) / "run/socket/control.sock";
+        return spec;
+    }
+    manager::HttpServer server{io, {.port = 0, .data = mkdtemp(data), .run = std::filesystem::path(data) / "run",
                                     .default_pa = std::filesystem::path(data) / "legacy.pa",
                                     .ingress_only = Ingress,
-                                    .mock_hardware = true}, logs, supervisor};
+                                    .mock_hardware = true,
+                                    .basic_conf = std::filesystem::path(data) / "basic.conf",
+                                    .basic = player()}, logs, supervisor};
     tcp::endpoint endpoint{asio::ip::address_v4::loopback(), server.port()};
     std::jthread worker{[this] { io.run(); }};
     ~HttpFixture() {
@@ -57,6 +77,290 @@ struct HttpFixture {
 };
 using Fixture = HttpFixture<true>;
 using Standalone = HttpFixture<false>;
+
+TEST_CASE("Invalid startup files block promotion and writes without replacing saved players") {
+    namespace fs = std::filesystem;
+    std::string config = "advanced_mode: true\n";
+    std::string players = "- id: existing\n  name: Room\n  identity_guid: saved\n";
+    std::string expected = "config.yaml";
+    SECTION("unparseable config") { config = "advanced_mode: [\n"; }
+    SECTION("invalid mode") { config = "advanced_mode: unknown\n"; }
+    SECTION("config is not readable as a file") { config.clear(); }
+    SECTION("unparseable players") {
+        players += "- id: [\n";
+        expected = "players.yaml";
+    }
+    SECTION("incomplete player after a valid one") {
+        players += "- id: broken\n";
+        expected = "players.yaml";
+    }
+    SECTION("invalid saved port") {
+        players += "  port: invalid\n";
+        expected = "players.yaml";
+    }
+    Fixture fixture([&](const fs::path& root) {
+        fs::create_directories(root / "advanced");
+        auto file = root / "advanced/config.yaml";
+        if (config.empty()) fs::create_directory(file);
+        else std::ofstream(file) << config;
+        std::ofstream(root / "advanced/players.yaml") << players;
+    });
+    auto status = json::parse(fixture.get("/api/status").body());
+    REQUIRE(status["mode"] == "error");
+    REQUIRE(status["startup"].back() == "failed");
+    REQUIRE(status["startup_error"].get<std::string>().find(expected) != std::string::npos);
+    REQUIRE_FALSE(fixture.logs->recent({"error", "advanced", ""}).empty());
+    for (auto path : {"/api/mode/promote", "/api/mode/reset", "/api/players", "/api/line-ins"}) {
+        auto result = fixture.get(path, false, http::verb::post);
+        REQUIRE(result.result_int() == 503);
+        REQUIRE(json::parse(result.body())["error"] == status["startup_error"]);
+    }
+    std::ifstream original(fs::path(fixture.data) / "advanced/players.yaml");
+    REQUIRE(std::string(std::istreambuf_iterator<char>(original), {}) == players);
+}
+
+TEST_CASE_METHOD(Fixture, "Failed launches report the instance id and the underlying filesystem error") {
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    for (std::string id : {"desk", "turntable"}) {
+        std::filesystem::create_directory(std::filesystem::path(data) / "run/players" / (id + ".conf"));
+        json body = {{"name", "Room"}, {"id", id}};
+        bool source = id == "turntable";
+        if (source) body["source"] = "alsa_input.usb-LineIn";
+        auto result = get(source ? "/api/line-ins" : "/api/players", false, http::verb::post, body.dump());
+        REQUIRE(result.result_int() == 503);
+        auto errors = logs->recent({"error", "advanced", id});
+        REQUIRE(errors.size() == 1);
+        REQUIRE(errors.front().source == id);
+        REQUIRE(errors.front().message.find("rename") != std::string::npos);
+    }
+}
+
+TEST_CASE_METHOD(Standalone, "Standalone cannot mutate modes, players or line-ins") {
+    for (auto path : {"/api/mode/promote", "/api/mode/reset", "/api/players",
+                      "/api/players/desk/start", "/api/line-ins", "/api/line-ins/usb/pair"})
+        REQUIRE(get(path, false, http::verb::post).result_int() == 403);
+    REQUIRE(get("/api/players/desk/mute", false, http::verb::put).result_int() == 403);
+    REQUIRE(get("/api/line-ins/usb", false, http::verb::delete_).result_int() == 403);
+}
+
+TEST_CASE_METHOD(Fixture, "Promotion, private instances, and reset preserve Basic identity") {
+    namespace fs = std::filesystem;
+    auto root = fs::path(data);
+    auto state = root / "state";
+    auto config = root / "advanced/config.yaml";
+    fs::create_directories(state);
+    std::ofstream(state / "identity") << "existing";
+    std::ofstream(root / "basic.conf") << "name = Lounge\noutput = pulse\nhook-start = echo hello\n";
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    REQUIRE(manager::AtomicYaml::advanced(config));
+    REQUIRE(json::parse(get("/api/startup").body()) ==
+        json::array({"profiles","sinks","sinkreset","devices","players","lineins","triggers","hidbuttons","mqtt"}));
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 409);
+    auto saved = YAML::LoadFile(root / "advanced/players.yaml");
+    REQUIRE(saved[0]["state_dir_override"].as<std::string>() == state.string());
+    REQUIRE(saved[0]["name"].as<std::string>() == "Lounge");
+    std::ifstream conf(root / "run/players/basic.conf");
+    std::string contents(std::istreambuf_iterator<char>(conf), {});
+    REQUIRE(contents.find("--trigger basic start; echo hello") != contents.npos);
+    REQUIRE(contents.find("manufacturer = Open Home Foundation") != contents.npos);
+    REQUIRE(contents.find("product-name = Local Audio") != contents.npos);
+    auto created = get("/api/players", false, http::verb::post,
+        R"({"id":"desk","name":"Desk","server":"ws://override"})");
+    REQUIRE(created.result_int() == 201);
+    REQUIRE(created.body().find("ws://override") == std::string::npos);
+    std::ifstream desk_conf(root / "run/players/desk.conf");
+    REQUIRE(std::string(std::istreambuf_iterator<char>(desk_conf), {}).find("server = ws://override")
+            != std::string::npos);
+    auto desk = json::parse(created.body());
+    auto dir = state / "players" / desk["identity_guid"].get<std::string>();
+    REQUIRE(fs::status(dir).permissions() == fs::perms::owner_all);
+    REQUIRE(fs::status(root / "run/players/desk.conf").permissions() ==
+            (fs::perms::owner_read | fs::perms::owner_write));
+    REQUIRE(desk["port"] == 8929);
+    REQUIRE_FALSE(desk.contains("pairing_port"));
+    REQUIRE_FALSE(saved[0]["pairing_port"].IsDefined());
+    REQUIRE(get("/api/players", false, http::verb::post,
+                R"({"name":"Injected\nhook-start = echo bad"})").result_int() == 400);
+    REQUIRE(get("/api/players/desk", false, http::verb::put,
+                R"({"name":"Room","auto_resume":true})").result_int() == 200);
+    auto stats = json::parse(get("/api/players/desk/stats").body());
+    REQUIRE(stats["name"] == "Room");
+    REQUIRE(stats["identity_guid"] == desk["identity_guid"]);
+    REQUIRE(get("/api/players/desk/stop", false, http::verb::post).result_int() == 200);
+    REQUIRE_FALSE(json::parse(get("/api/players/desk/stats").body())["running"].get<bool>());
+    REQUIRE(get("/api/players/desk/start", false, http::verb::post).result_int() == 200);
+    REQUIRE(get("/api/players/desk", false, http::verb::delete_).result_int() == 200);
+    REQUIRE_FALSE(fs::exists(dir));
+    REQUIRE(get("/api/players/basic", false, http::verb::delete_).result_int() == 200);
+    REQUIRE(fs::exists(state / "identity"));
+    bool archive = true;
+    SECTION("archives by default") {}
+    SECTION("removes on request") { archive = false; }
+    REQUIRE(get("/api/mode/reset", false, http::verb::post,
+                archive ? "" : R"({"archive":false})").result_int() == 200);
+    REQUIRE_FALSE(fs::exists(config.parent_path()));
+    REQUIRE(fs::exists(state / "identity"));
+    bool found = false;
+    for (auto& entry : fs::directory_iterator(root))
+        if (entry.path().filename().string().starts_with("advanced-")) found = true;
+    REQUIRE(found == archive);
+    REQUIRE(json::parse(get("/api/status").body())["basic_player"]["running"] == true);
+}
+
+struct FakeControl {
+    using Local = asio::local::stream_protocol;
+    asio::io_context io;
+    Local::acceptor listener;
+    std::atomic<bool> pending{true}, played{};
+    std::mutex mutex;
+    std::vector<std::string> commands;
+    std::string state;
+    std::jthread thread;
+    explicit FakeControl(std::string path, std::string state = "unknown")
+        : listener(io, Local::endpoint(path)), state(std::move(state)) {
+        accept();
+        thread = std::jthread([this] { io.run(); });
+    }
+    ~FakeControl() { io.stop(); thread.join(); }
+    void accept() {
+        listener.async_accept([this](auto ec, Local::socket peer) {
+            if (ec) return;
+            std::string request;
+            boost::system::error_code error;
+            asio::read_until(peer, asio::dynamic_buffer(request), '\n', error);
+            std::string reply = "ok\n";
+            if (request == "pair confirm\n") pending = false;
+            if (request == "play\n") played = true;
+            if (request == "status-kv\n") {
+                reply += "connected=1\npairing_psk=secret\npairing_token=secret\n";
+                reply += "state=" + state + "\n";
+                reply += pending ? "pairing_code=012345\npaired_servers=0\n" : "paired_servers=1\n";
+            } else {
+                std::lock_guard lock(mutex);
+                commands.push_back(request);
+            }
+            asio::write(peer, asio::buffer(reply), error);
+            accept();
+        });
+    }
+};
+
+TEST_CASE_METHOD(Fixture, "Player controls use v1.0.1 commands and ordered device preferences") {
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    FakeControl control(std::string(data) + "/run/socket/desk.sock");
+    auto key = json::parse(get("/api/devices").body()).front()["key"].get<std::string>();
+    auto formats = json::parse(get("/api/players/formats?device=" + key).body());
+    REQUIRE(std::find(formats.begin(), formats.end(), "flac:48000:24:2") != formats.end());
+    auto created = get("/api/players", false, http::verb::post,
+                       R"({"id":"desk","name":"Desk"})");
+    REQUIRE(created.result_int() == 201);
+    REQUIRE(json::parse(created.body())["auto_resume"] == false);
+    auto put = [&](std::string action, json body) {
+        return get("/api/players/desk/" + action, false, http::verb::put, body.dump());
+    };
+    REQUIRE(put("device", {{"device", key}}).result_int() == 200);
+    REQUIRE(put("format", {{"format", "opus:44100:16:2"}}).result_int() == 400);
+    auto ordered = put("format", {{"format", {"flac:48000:24:2","pcm:48000:16:2"}}});
+    REQUIRE(ordered.result_int() == 200);
+    REQUIRE(json::parse(ordered.body())["format"] == "flac:48000:24:2,pcm:48000:16:2");
+    REQUIRE(put("auto-resume", {{"auto_resume",true}}).result_int() == 200);
+    REQUIRE(put("volume", {{"volume",101}}).result_int() == 400);
+    REQUIRE(put("volume", {{"volume",34}}).result_int() == 200);
+    REQUIRE(put("mute", {{"muted",true}}).result_int() == 200);
+    REQUIRE(put("offset", {{"offset",123}}).result_int() == 200);
+    REQUIRE(get("/api/players/desk/pause", false, http::verb::post).result_int() == 200);
+    REQUIRE(get("/api/players/desk/resume", false, http::verb::post).result_int() == 200);
+    REQUIRE(get("/api/players/desk/restart", false, http::verb::post).result_int() == 200);
+    std::lock_guard lock(control.mutex);
+    REQUIRE(control.commands == std::vector<std::string>{
+        "player-vol 34\n","player-mute on\n","delay 123\n","pause\n","play\n"});
+}
+
+TEST_CASE_METHOD(Fixture, "Line-in PIN is private, temporary and only pending responses bypass caches") {
+    namespace fs = std::filesystem;
+    auto root = fs::path(data);
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    FakeControl control((root / "run/socket/usb.sock").string());
+    auto inputs = json::parse(get("/api/line-ins/devices").body());
+    REQUIRE(inputs.front()["name"] == "alsa_input.usb-LineIn");
+    auto created = get("/api/line-ins", false, http::verb::post,
+        R"({"id":"usb","name":"Turntable","source":"alsa_input.usb-LineIn"})");
+    REQUIRE(created.result_int() == 201);
+    auto source = json::parse(created.body());
+    REQUIRE(source["port"] == 8950);
+    auto dir = root / "state/sources" / source["identity_guid"].get<std::string>();
+    REQUIRE(fs::status(dir).permissions() == fs::perms::owner_all);
+    auto pending = get("/api/line-ins");
+    REQUIRE(pending[http::field::cache_control] == "no-store");
+    REQUIRE(json::parse(pending.body())[0]["pin"] == "012345");
+    REQUIRE(pending.body().find("secret") == std::string::npos);
+    REQUIRE(get("/api/line-ins/usb/pair", false, http::verb::post).result_int() == 200);
+    REQUIRE_FALSE(control.pending.load());
+    auto paired = get("/api/line-ins");
+    REQUIRE(paired[http::field::cache_control].empty());
+    REQUIRE_FALSE(json::parse(paired.body())[0].contains("pin"));
+    for (auto path : {"/api/status", "/api/logs", "/api/players"}) {
+        auto response = get(path);
+        REQUIRE(response.body().find("012345") == std::string::npos);
+        REQUIRE(response.body().find("secret") == std::string::npos);
+    }
+    for (auto path : {"/ws/status", "/ws/logs"}) {
+        ws::stream<tcp::socket> socket(client);
+        socket.next_layer().connect(endpoint);
+        socket.handshake("localhost", path);
+        beast::flat_buffer frame;
+        socket.read(frame);
+        auto message = beast::buffers_to_string(frame.data());
+        REQUIRE(message.find("012345") == message.npos);
+        REQUIRE(message.find("secret") == message.npos);
+        socket.close(ws::close_code::normal);
+    }
+    REQUIRE(get("/api/line-ins/usb", false, http::verb::delete_).result_int() == 200);
+    REQUIRE_FALSE(fs::exists(dir));
+}
+
+TEST_CASE_METHOD(Fixture, "Hotplug resumes only previously playing players that opted in") {
+    using namespace std::chrono_literals;
+    std::ofstream(std::filesystem::path(data) / "basic.conf") <<
+        "pairing-token-endpoint = 127.0.0.1:8931\n";
+    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 200);
+    auto device = json::parse(get("/api/devices").body()).front();
+    auto path = "/api/cards/" + device["key"].get<std::string>() + "/profile";
+    auto dir = std::string(data) + "/run/socket/";
+    FakeControl playing(dir + "music.sock", "playing"), paused(dir + "paused.sock", "paused"),
+        idle(dir + "idle.sock"), disabled(dir + "disabled.sock", "playing");
+    playing.pending = false;
+    auto stats = [&](const std::string& id) {
+        return json::parse(get("/api/players/" + id + "/stats").body());
+    };
+    auto create = [&](std::string id) {
+        json request = {{"name",id},{"id",id},{"device",device["key"]},{"auto_resume",id != "disabled"}};
+        REQUIRE(get("/api/players", false, http::verb::post, request.dump()).result_int() == 201);
+    };
+    for (auto id : {"music", "paused", "idle", "disabled"}) create(id);
+    auto wait = [](auto condition) {
+        for (int i = 0; i < 60 && !condition(); ++i) std::this_thread::sleep_for(25ms);
+        REQUIRE(condition());
+    };
+    for (auto id : {"music", "paused", "idle", "disabled"})
+        wait([&] { return stats(id)["connected"] == true; });
+    REQUIRE_FALSE(stats("music").contains("pairing_port"));
+    REQUIRE(get(path, false, http::verb::put, R"({"profile_name":"off"})").result_int() == 200);
+    wait([&] { return stats("paused")["running"] == false; });
+    FakeControl cold(dir + "cold.sock");
+    create("cold");
+    REQUIRE(stats("cold")["state"] == "WaitingForDevice");
+    REQUIRE(get(path, false, http::verb::put, R"({"profile_name":"output:analog-stereo"})").result_int() == 200);
+    std::this_thread::sleep_for(1100ms);
+    REQUIRE(stats("music")["running"] == false);
+    for (auto id : {"music", "paused", "idle", "disabled", "cold"})
+        wait([&] { return stats(id)["connected"] == true; });
+    wait([&] { return playing.played.load(); });
+    REQUIRE_FALSE(paused.played.load());
+    REQUIRE_FALSE(idle.played.load());
+    REQUIRE_FALSE(disabled.played.load());
+    REQUIRE_FALSE(cold.played.load());
+}
 
 TEST_CASE_METHOD(Standalone, "Standalone denies custom sink mutations and legacy scans") {
     REQUIRE(get("/api/sinks").result_int() == 200);
@@ -197,7 +501,7 @@ TEST_CASE_METHOD(Fixture, "Ingress device settings, test tones and card controls
     REQUIRE(devices()[1]["sink"]["volume"] == 0);
 }
 
-TEST_CASE_METHOD(Fixture, "Player API is read-only even for ingress clients") {
+TEST_CASE_METHOD(Fixture, "Basic Mode protects player mutations until ingress promotion") {
     REQUIRE(json::parse(get("/api/players").body()).empty());
     asio::post(io, [this] {
         manager::ManagedProcessSpec spec;
@@ -213,10 +517,9 @@ TEST_CASE_METHOD(Fixture, "Player API is read-only even for ingress clients") {
     REQUIRE(players[0]["running"] == true);
     REQUIRE(players[0]["pid"] > 0);
     REQUIRE(json::parse(get("/api/status").body())["players_count"] == 1);
-    REQUIRE(get("/api/players", false, http::verb::post).result_int() == 405);
+    REQUIRE(get("/api/players", false, http::verb::post).result_int() == 409);
     REQUIRE(get("/api/mode/promote").result_int() == 404);
     REQUIRE(get("/api/mode/promote", true, http::verb::post).result_int() == 403);
-    REQUIRE(get("/api/mode/promote", false, http::verb::post).result_int() == 405);
     REQUIRE(json::parse(get("/api/status").body())["mode"] == "basic");
     REQUIRE_FALSE(std::filesystem::exists(std::filesystem::path(data) / "advanced/config.yaml"));
 }

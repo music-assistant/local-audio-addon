@@ -7,6 +7,11 @@
 namespace manager {
 enum class RestartPolicy { ExitOnFailure, ExponentialBackoff };
 
+struct CrashBackoff {
+    std::chrono::seconds delay{5};
+    std::chrono::seconds next(std::chrono::steady_clock::duration uptime);
+};
+
 struct ManagedProcessSpec {
     std::string id, name, executable = "/usr/bin/sendspin-cli";
     std::vector<std::string> args;
@@ -18,6 +23,8 @@ struct ManagedProcessSpec {
     std::vector<gid_t> supplementary_groups;
     std::string home;
     std::optional<uint16_t> port;
+    bool redact_pairing_stderr{};
+    std::function<void(const PlayerStatusKv&)> on_status;
 };
 
 // All operations, including callbacks, run on the manager's single io thread.
@@ -27,6 +34,9 @@ public:
                       std::function<void(int)> done);
     ~ProcessSupervisor();
     void start(ManagedProcessSpec spec);
+    boost::asio::awaitable<void> stop(std::string id);
+    bool managed(const std::string& id) const { return children_.contains(id); }
+    bool playing(const std::string& id) const;
     void stop_all();
     nlohmann::json players() const;
     nlohmann::json basic_summary() const;
@@ -45,7 +55,7 @@ private:
     std::function<void(int)> done_;
     boost::asio::signal_set signals_;
     boost::asio::steady_timer deadline_;
-    std::map<std::string, std::unique_ptr<Child>> children_;
+    std::map<std::string, std::shared_ptr<Child>> children_;
     size_t viewers_{};
     bool stopping_{};
     int result_{};

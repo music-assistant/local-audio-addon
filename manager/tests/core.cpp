@@ -13,6 +13,214 @@ struct TempDir {
     ~TempDir() { fs::remove_all(path); }
 };
 
+TEST_CASE_METHOD(TempDir, "A missing player list imports Basic, but an empty list stays empty") {
+    InstanceStore store{{.data = path, .run = path / "run", .basic_conf = path / "basic.conf"}};
+    std::ofstream(store.paths.basic_conf) << "name = Kitchen\n";
+    AtomicYaml::write(store.paths.config(), YAML::Load("{}"));
+    auto items = store.load();
+    REQUIRE(items.size() == 1);
+    auto& basic = items.at("basic");
+    REQUIRE(basic.name == "Kitchen");
+    REQUIRE(store.state(basic) == path / "state");
+    REQUIRE(store.socket(basic) == path / "run/socket/control.sock");
+    Instance other;
+    other.id = "control";
+    REQUIRE(store.socket(other) != store.socket(basic));
+    store.save({}, false);
+    REQUIRE(store.load().empty());
+    std::ofstream(path / "advanced/players.yaml").close();
+    REQUIRE(store.load().empty());
+}
+
+TEST_CASE_METHOD(TempDir, "Promotion preserves the configured socket, pairing opt-in and fixed server") {
+    InstanceStore store{{.data = path, .run = path / "run", .basic_conf = path / "basic.conf"}};
+    store.paths.basic.control_socket = path / "run/custom.sock";
+    std::ofstream(store.paths.basic_conf) << "pairing-token-endpoint = [::1]:9234\nserver = ws://fixed\n";
+    store.promote();
+    auto items = store.load();
+    for (std::string id : {"second", "source"}) {
+        auto& p = items[id];
+        p.name = p.id = id;
+        p.identity_guid = new_guid();
+        p.source = id == "source";
+    }
+    store.allocate(items);
+    auto basic = store.render(items.at("basic"), "");
+    REQUIRE(basic.control_socket == store.paths.basic.control_socket);
+    REQUIRE(std::ranges::find(basic.args, "[::1]:9234") != basic.args.end());
+    auto second = store.render(items.at("second"), "");
+    REQUIRE(std::ranges::find(second.args, "[::1]:8930") != second.args.end());
+    auto source = store.render(items.at("source"), "");
+    REQUIRE(std::ranges::find(source.args, "--pairing-token-endpoint") == source.args.end());
+    auto config = [&](const Instance& item) {
+        std::ifstream input(store.conf(item));
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    for (auto& [id, item] : items)
+        REQUIRE(config(item).find("server = ws://fixed\n") != std::string::npos);
+    items.at("source").server = "ws://override";
+    store.save(items, true);
+    store.save(items, false);
+    std::ofstream(store.paths.basic_conf) << "server = ws://fixed\n";
+    items = store.load();
+    for (auto& [id, item] : items) {
+        auto spec = store.render(item, "");
+        REQUIRE(item.pairing_port == 0);
+        REQUIRE(std::ranges::find(spec.args, "--pairing-token-endpoint") == spec.args.end());
+    }
+    REQUIRE(config(items.at("source")).find("server = ws://override\n") != std::string::npos);
+}
+
+TEST_CASE_METHOD(TempDir, "Instance ports survive reload, avoid collisions and release paired endpoints") {
+    InstanceStore store{{.data = path, .run = path / "run", .basic_conf = path / "basic.conf"}};
+    std::ofstream(store.paths.basic_conf) << "pairing-token-endpoint = 172.30.32.1:8930\n";
+    AtomicYaml::write(store.paths.config(), YAML::Load(
+        "advanced_mode: true\nbase_player_port: 8950\nbase_source_port: 8950"));
+    std::ofstream(path / "advanced/players.yaml") << "[]";
+    auto items = store.load();
+    for (std::string id : {"desk", "usb", "room"}) {
+        auto& item = items[id];
+        item.id = item.name = id;
+        item.identity_guid = new_guid();
+        item.source = id == "usb";
+        store.allocate(items);
+    }
+    REQUIRE(items.at("desk").port == 8950);
+    REQUIRE(items.at("usb").port == 8951);
+    REQUIRE(items.at("room").port == 8952);
+    REQUIRE(items.at("room").pairing_port != items.at("desk").pairing_port);
+    REQUIRE(items.at("usb").pairing_port == 0);
+    store.save(items, false);
+    store.save(items, true);
+    auto restored = store.load();
+    REQUIRE(restored.at("room").port == 8952);
+    REQUIRE(restored.at("room").pairing_port == items.at("room").pairing_port);
+    auto& desk = restored.at("desk");
+    auto spec = store.render(desk, "test");
+    auto endpoint = "172.30.32.1:" + std::to_string(desk.pairing_port);
+    REQUIRE(std::ranges::find(spec.args, endpoint) != spec.args.end());
+    auto released = desk.pairing_port;
+    desk.paired = true;
+    store.base_player_port = released;
+    store.allocate(restored);
+    REQUIRE(desk.pairing_port == 0);
+    restored["extra"].id = "extra";
+    store.allocate(restored);
+    REQUIRE(restored.at("extra").port == released);
+    spec = store.render(desk, "test");
+    REQUIRE(std::ranges::find(spec.args, "--pairing-token-endpoint") == spec.args.end());
+    auto& usb = restored.at("usb");
+    usb.device = "turntable";
+    spec = store.render(usb, "");
+    REQUIRE(spec.state_dir == store.paths.state() / "sources" / usb.identity_guid);
+    REQUIRE(std::vector<std::string>(spec.args.end() - 4, spec.args.end()) ==
+            std::vector<std::string>{"-o", "null", "--input", "pulse:turntable"});
+}
+
+TEST_CASE_METHOD(TempDir, "The trigger datagram fast path only dispatches validated start and stop") {
+    boost::asio::io_context io;
+    auto socket = path / "trigger-events.sock";
+    std::vector<std::string> events;
+    auto listener = std::make_shared<TriggerEvents>(io, socket, std::nullopt,
+        [&](std::string id, bool playing) { events.push_back(id + (playing ? "+" : "-")); });
+    listener->listen();
+    TriggerEvents::send(socket, "desk", "start");
+    TriggerEvents::send(socket, "bad;id", "start");
+    TriggerEvents::send(socket, "desk", "other");
+    TriggerEvents::send(socket, "desk", "stop");
+    io.run_for(std::chrono::milliseconds(100));
+    REQUIRE(events == std::vector<std::string>{"desk+", "desk-"});
+    listener->close();
+    REQUIRE_FALSE(fs::exists(socket));
+}
+
+TEST_CASE_METHOD(TempDir, "An offline boot holds default players and retries the hardware phases") {
+    using namespace std::chrono_literals;
+    struct Backend : MockAudioBackend {
+        std::atomic<bool> online{};
+        AudioSnapshot snapshot() override {
+            return online ? MockAudioBackend::snapshot() : AudioSnapshot{};
+        }
+    };
+    boost::asio::io_context io;
+    boost::asio::thread_pool worker(1);
+    auto logs = std::make_shared<LogStore>();
+    ProcessSupervisor supervisor(io, logs, [](int) {});
+    ConfigPaths paths{.data = path, .run = path / "run", .mock_hardware = true};
+    paths.basic.executable = path / "fake-player";
+    AtomicYaml::write_text(paths.basic.executable, "#!/bin/sh\nexec sleep 60\n", 0700);
+    InstanceStore store{paths};
+    store.reset_sinks = false;
+    store.promote();
+    auto backend = std::make_unique<Backend>();
+    auto& hardware = *backend;
+    std::optional<AudioApi> audio;
+    audio.emplace(paths.config(), std::move(backend), true, [] {}, logs);
+    Advanced manager(io, paths, supervisor, worker, audio, logs);
+    manager.start([] {});
+    io.run_for(200ms);
+    REQUIRE(manager.startup().back() == "unavailable");
+    REQUIRE(manager.players().front()["state"] == "WaitingForDevice");
+    REQUIRE_FALSE(supervisor.managed("basic"));
+    hardware.online = true;
+    manager.changed(true);
+    io.run_for(1800ms);
+    REQUIRE(manager.startup().size() == 9);
+    REQUIRE(manager.startup().back() == "mqtt");
+    REQUIRE(supervisor.managed("basic"));
+    worker.join();
+}
+
+TEST_CASE_METHOD(TempDir, "A fast line-in replug restarts a same-name source after debounce") {
+    using namespace std::chrono_literals;
+    struct Backend : MockAudioBackend {
+        std::atomic<uint32_t> index{10};
+        AudioSnapshot snapshot() override {
+            auto audio = MockAudioBackend::snapshot();
+            audio.sources.front().index = index.load();
+            return audio;
+        }
+    };
+    boost::asio::io_context io;
+    boost::asio::thread_pool worker(1);
+    auto logs = std::make_shared<LogStore>();
+    ProcessSupervisor supervisor(io, logs, [](int) {});
+    ConfigPaths paths{.data = path, .run = path / "run", .mock_hardware = true};
+    paths.basic.executable = path / "fake-player";
+    AtomicYaml::write_text(paths.basic.executable, "#!/bin/sh\nexec sleep 60\n", 0700);
+    AtomicYaml::write(paths.config(), YAML::Load("advanced_mode: true\nreset_sinks: false"));
+    InstanceStore store{paths};
+    store.save({}, false);
+    Instance input;
+    input.id = input.name = "turntable";
+    input.source = true;
+    input.device = "alsa_input.usb-LineIn";
+    input.identity_guid = new_guid();
+    store.save({{input.id, input}}, true);
+    auto backend = std::make_unique<Backend>();
+    auto& hardware = *backend;
+    std::optional<AudioApi> audio;
+    audio.emplace(paths.config(), std::move(backend), true, [] {}, logs);
+    Advanced manager(io, paths, supervisor, worker, audio, logs);
+    manager.start([] {});
+    io.run_for(200ms);
+    auto original = manager.players(true).front().at("pid").get<int>();
+    REQUIRE(original > 0);
+    manager.changed(true);
+    io.run_for(100ms);
+    REQUIRE(manager.players(true).front()["pid"] == original);
+    hardware.index = 11;
+    manager.changed(true);
+    io.run_for(200ms);
+    REQUIRE(manager.players(true).front()["state"] == "WaitingForDevice");
+    REQUIRE_FALSE(supervisor.managed(input.id));
+    io.run_for(1600ms);
+    auto restarted = manager.players(true).front();
+    REQUIRE(restarted["running"] == true);
+    REQUIRE(restarted["pid"] != original);
+    worker.join();
+}
+
 TEST_CASE("A busy optional HTTP port and an old advanced marker do not prevent playback") {
     using boost::asio::ip::tcp;
     boost::asio::io_context io;

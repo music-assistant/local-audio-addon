@@ -15,11 +15,20 @@ using namespace std::chrono_literals;
 using Pipe = asio::posix::stream_descriptor;
 using nlohmann::json;
 
-struct ProcessSupervisor::Child {
+std::chrono::seconds CrashBackoff::next(std::chrono::steady_clock::duration uptime) {
+    if (uptime >= 60s) delay = 5s;
+    auto wait = delay;
+    delay = std::min(60s, delay * 2);
+    return wait;
+}
+
+struct ProcessSupervisor::Child : std::enable_shared_from_this<Child> {
     ManagedProcessSpec spec;
     Pipe out, err;
     asio::steady_timer restart, poll, drain;
-    std::chrono::seconds backoff = 5s;
+    CrashBackoff backoff;
+    std::chrono::steady_clock::time_point started;
+    bool removing{};
     pid_t pid{};
     std::optional<int> exit_code;
     bool signaled{};
@@ -60,7 +69,16 @@ static int open_pipe(Pipe& reader) {
     _exit(127);
 }
 
-static asio::awaitable<void> capture(Pipe& pipe, LogStore& logs, std::string name) {
+static bool has_url_userinfo(std::string_view line) {
+    for (auto pos = line.find("://"); pos != line.npos; pos = line.find("://", pos + 3)) {
+        auto end = line.find_first_of("@/?# \t\r\n<>\"", pos + 3);
+        if (end != line.npos && line[end] == '@') return true;
+    }
+    return false;
+}
+
+static asio::awaitable<void> capture(Pipe& pipe, LogStore& logs, std::string name,
+                                     bool redact_pairing_stderr) {
     std::string buffer;
     boost::system::error_code ec;
     do {
@@ -70,11 +88,25 @@ static asio::awaitable<void> capture(Pipe& pipe, LogStore& logs, std::string nam
         if (buffer.empty()) break;
         auto line = buffer.substr(0, n ? n - 1 : buffer.size());
         buffer.erase(0, n ? n : buffer.size());
+        auto lower = line;
+        for (auto& c : lower) c = std::tolower(static_cast<unsigned char>(c));
+        const bool pairing = lower.find("pairing code") != line.npos ||
+            lower.find("pairing_code") != line.npos || lower.find("token") != line.npos;
+        const bool player_notice = lower.find("no server is paired yet. pairing token") != line.npos ||
+            lower.find("pairing token,") != line.npos ||
+            lower.find("pairing code:") != line.npos ||
+            lower.find("serving the pairing token on http://") != line.npos;
+        const bool sensitive = lower.find("psk") != line.npos ||
+            lower.find("pin:") != line.npos || lower.find("pin=") != line.npos ||
+            lower.starts_with("pin ") || lower.find(" pin ") != line.npos ||
+            lower.find("secret") != line.npos || lower.find("password") != line.npos ||
+            has_url_userinfo(line);
+        constexpr auto omitted = "[pairing credentials omitted]";
+        // Only player admins pair by hand from the container log. Line-in codes
+        // belong exclusively on the pending, no-store line-in response.
+        if (sensitive || (pairing && (redact_pairing_stderr || !player_notice))) line = omitted;
         std::cerr << line << '\n';
-        // The standalone log API should not publish the player's pairing credentials.
-        if (line.find("Pairing PSK:") != line.npos || line.find("Pairing token,") != line.npos ||
-            line.find("Pairing code:") != line.npos)
-            line = "[pairing credentials omitted]";
+        if (pairing) line = omitted;
         logs.append({{}, "info", "player", name, std::move(line)});
     } while (!ec);
 }
@@ -99,9 +131,28 @@ void ProcessSupervisor::start(ManagedProcessSpec spec) {
         spec.uid.has_value() != spec.gid.has_value())
         throw std::invalid_argument("Invalid player spec or duplicate id");
     auto id = spec.id;
-    auto& child = children_[id];
-    child = std::make_unique<Child>(io_, std::move(spec));
+    auto child = std::make_shared<Child>(io_, std::move(spec));
     spawn(*child);
+    children_.emplace(id, std::move(child));
+}
+
+asio::awaitable<void> ProcessSupervisor::stop(std::string id) {
+    if (!children_.contains(id)) co_return;
+    auto child = children_.at(id);
+    child->removing = true;
+    child->restart.cancel();
+    child->poll.cancel();
+    if (child->pid) kill(child->pid, SIGTERM);
+    asio::steady_timer wait(io_);
+    auto deadline = std::chrono::steady_clock::now() + 1500ms;
+    while (child->pid || child->pipes) {
+        wait.expires_after(10ms);
+        co_await wait.async_wait(asio::use_awaitable);
+        if (child->pid && std::chrono::steady_clock::now() >= deadline)
+            kill(child->pid, SIGKILL);
+    }
+    if (auto it = children_.find(id); it != children_.end() && it->second == child)
+        children_.erase(it);
 }
 
 void ProcessSupervisor::spawn(Child& child) {
@@ -111,11 +162,14 @@ void ProcessSupervisor::spawn(Child& child) {
     if (pid < 0) throw std::system_error(errno, std::generic_category(), "fork");
     if (!pid) launch(child.spec, out.native_handle(), err.native_handle());
     child.pid = pid;
+    child.started = std::chrono::steady_clock::now();
     child.querying = false;
     child.pipes = 2;
     child.status = {};
+    const auto& source = child.spec.restart_policy == RestartPolicy::ExponentialBackoff
+        ? child.spec.id : child.spec.name;
     for (auto pipe : {&child.out, &child.err}) {
-        asio::co_spawn(io_, capture(*pipe, *logs_, child.spec.name),
+        asio::co_spawn(io_, capture(*pipe, *logs_, source, child.spec.redact_pairing_stderr),
             [this, &child, pipe](std::exception_ptr error) {
                 if (error) std::rethrow_exception(error);
                 pipe->close();
@@ -146,10 +200,10 @@ void ProcessSupervisor::reap() {
                 else {
                     // Hooks may have inherited the write ends. Don't wait forever for EOF.
                     child.drain.expires_after(100ms);
-                    child.drain.async_wait([&child](boost::system::error_code ec) {
+                    child.drain.async_wait([ptr](boost::system::error_code ec) {
                         if (!ec) {
-                            child.out.close();
-                            child.err.close();
+                            ptr->out.close();
+                            ptr->err.close();
                         }
                     });
                 }
@@ -162,6 +216,7 @@ void ProcessSupervisor::reap() {
 void ProcessSupervisor::finished(Child& child) {
     child.drain.cancel();
     if (stopping_) return check_stopped();
+    if (child.removing) return;
     if (child.spec.restart_policy == RestartPolicy::ExitOnFailure) {
         if (!child.signaled) {
             result_ = *child.exit_code;
@@ -170,11 +225,10 @@ void ProcessSupervisor::finished(Child& child) {
         // Match s6: a signal restarts the player, a configuration error does not.
         child.restart.expires_after(1s);
     } else {
-        child.restart.expires_after(child.backoff);
-        child.backoff = std::min(60s, child.backoff * 2);
+        child.restart.expires_after(child.backoff.next(std::chrono::steady_clock::now() - child.started));
     }
-    child.restart.async_wait([this, &child](boost::system::error_code ec) {
-        if (!ec && !stopping_) spawn(child);
+    child.restart.async_wait([this, ptr = child.shared_from_this()](boost::system::error_code ec) {
+        if (!ec && !stopping_ && !ptr->removing) spawn(*ptr);
     });
 }
 
@@ -212,18 +266,36 @@ void ProcessSupervisor::status_client(bool joined) {
 void ProcessSupervisor::poll(Child& child, std::chrono::milliseconds delay) {
     if (stopping_ || !child.pid || child.querying || child.spec.control_socket.empty()) return;
     child.poll.expires_after(delay);
-    child.poll.async_wait([this, &child](boost::system::error_code ec) {
-        if (ec || stopping_ || !child.pid || child.querying) return;
+    child.poll.async_wait([this, ptr = child.shared_from_this()](boost::system::error_code ec) {
+        auto& child = *ptr;
+        if (ec || stopping_ || child.removing || !child.pid || child.querying) return;
         child.querying = true;
         asio::co_spawn(io_, ControlSocket::query_status_kv(child.spec.control_socket),
-            [this, &child, pid = child.pid](std::exception_ptr error, PlayerStatusKv status) {
-                if (child.pid != pid || stopping_) return;
+            [this, ptr, pid = child.pid](std::exception_ptr error, PlayerStatusKv status) {
+                auto& child = *ptr;
+                if (child.pid != pid || stopping_ || child.removing) return;
                 child.querying = false;
-                if (!error) child.status = std::move(status);
-                else child.status.connected = false;
-                poll(child, viewers_ ? 1s : 5s);
+                if (!error) {
+                    child.status = std::move(status);
+                    if (child.spec.on_status) child.spec.on_status(child.status);
+                    if (child.status.paired_servers.value_or(0) > 0) {
+                        auto& args = child.spec.args;
+                        auto it = std::find(args.begin(), args.end(), "--pairing-token-endpoint");
+                        if (it != args.end() && it + 1 != args.end()) args.erase(it, it + 2);
+                    }
+                } else child.status.connected = false;
+                poll(child, viewers_ || child.spec.on_status ? 1s : 5s);
             });
     });
+}
+
+bool ProcessSupervisor::playing(const std::string& id) const {
+    auto it = children_.find(id);
+    if (it == children_.end() || !it->second->pid) return false;
+    const auto& status = it->second->status;
+    if (!status.connected) return false;
+    if (status.state.empty() || status.state == "unknown") return status.streaming;
+    return status.state == "playing" || status.state.starts_with("playing (speed ");
 }
 
 json ProcessSupervisor::players() const {
