@@ -23,11 +23,14 @@ if [ -z "${SUPERVISOR_TOKEN:-}" ]; then
     fi
 
     if [ "${PULSE_MODE}" = bundled ]; then
-        sendspin::wait_for_socket "${BUNDLED_PULSE_SOCKET}"
-        if ! timeout 3 pactl info > /dev/null; then
-            sendspin::log 'Bundled PulseAudio did not become ready.'
-            exit 1
-        fi
+        deadline=$((SECONDS + 10))
+        until timeout 1 pactl info > /dev/null 2>&1; do
+            if ((SECONDS >= deadline)); then
+                sendspin::log 'Bundled PulseAudio did not become ready.'
+                exit 1
+            fi
+            sleep 0.1
+        done
     fi
 fi
 

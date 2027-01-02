@@ -1826,6 +1826,9 @@ check_standalone_manager() {
     start_player PULSE_MODE=bundled web_admin_token=true
     export -n WEB_ADMIN_TOKEN
     wait_for_healthcheck "$PLAYER" 20 || fail 'bundled player did not start'
+    docker kill "$PLAYER" >/dev/null
+    docker start "$PLAYER" >/dev/null
+    wait_for_healthcheck "$PLAYER" 20 || fail 'bundled player did not recover after a forced stop'
     docker exec "$PLAYER" pactl --server=unix:/run/pulse/native info >/dev/null ||
         fail 'bundled PulseAudio is not responding'
     http=(docker exec -i "$PLAYER" curl --noproxy '*' -sS --max-time 5)

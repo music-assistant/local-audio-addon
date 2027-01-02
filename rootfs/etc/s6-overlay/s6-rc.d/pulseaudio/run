@@ -9,6 +9,10 @@ source /usr/lib/sendspin-cli/common.sh
 sendspin::standalone_pulse
 unset PULSE_SERVER
 
+# A forced stop can leave the previous daemon's files in the writable layer.
+# standalone_pulse has already rejected a mounted host socket.
+rm -f "${BUNDLED_PULSE_SOCKET}" /run/pulse/pid
+
 # The system daemon drops privileges to pulse. Device GIDs come from the host,
 # not necessarily the audio group in /etc/group in this image.
 groups=$(sendspin::player_groups)
