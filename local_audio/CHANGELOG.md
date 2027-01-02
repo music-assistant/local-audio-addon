@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - Basic Mode still runs one player without a web UI. Optional Advanced Mode is available through HAOS Ingress and standalone Docker Compose.
 - Standalone access defaults to read-only on `127.0.0.1:8096`. Sign in with `WEB_ADMIN_TOKEN` or enable `WEB_ALLOW_LOCAL_ADMIN=true` on single-user loopback for changes, import scans and diagnostics.
