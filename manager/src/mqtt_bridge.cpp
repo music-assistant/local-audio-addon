@@ -1,9 +1,12 @@
 #include "mqtt_bridge.h"
+#include "atomic_yaml.h"
+#include "instances.h"
 #include "settings.h"
 #include <boost/asio/post.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <charconv>
 #include <condition_variable>
+#include <fstream>
 #include <mosquitto.h>
 #include <thread>
 
@@ -45,13 +48,28 @@ std::optional<MqttCommand> Discovery::command(const std::string& topic, std::str
     return {};
 }
 
-Discovery discover(const std::string& prefix, const std::string& base,
-                   const json& status, const json& players) {
+std::string mqtt_installation(const std::filesystem::path& data) {
+    // Keep the installation identity outside advanced/ so a mode reset preserves it.
+    auto file = data / "mqtt-installation-id";
+    auto status = std::filesystem::symlink_status(file);
+    if (!std::filesystem::exists(status)) {
+        auto id = new_guid();
+        AtomicYaml::write_text(file, id + "\n", 0600);
+        return id;
+    }
+    std::string id;
+    if (!std::filesystem::is_regular_file(status) || !std::getline(std::ifstream(file), id) || !valid_id(id))
+        throw std::runtime_error("Invalid MQTT installation id");
+    return id;
+}
+
+Discovery discover(const MqttTopics& topics, const json& status, const json& players) {
     Discovery result;
     const bool controls = status.at("ingress_only").get<bool>() && status.at("mode") == "advanced";
     auto device = [&](const std::string& id, const std::string& name, json state,
                       const std::string& route = "") {
-        auto root = base + "/" + id;
+        auto identifier = topics.installation + "_" + id;
+        auto root = topics.root() + "/" + id;
         auto& retained = result.retained;
         json components = json::object();
         auto add = [&](std::string key, std::string platform) {
@@ -59,7 +77,7 @@ Discovery discover(const std::string& prefix, const std::string& base,
             auto label = key;
             std::replace(label.begin(), label.end(), '_', ' ');
             label[0] = std::toupper(label[0]);
-            json component{{"platform", platform}, {"name", label}, {"unique_id", uid}};
+            json component{{"platform", platform}, {"name", label}, {"unique_id", identifier + "_" + key}};
             if (platform != "button") {
                 component["state_topic"] = root + "/state";
                 component["value_template"] = "{{ value_json." + key + " }}";
@@ -84,10 +102,11 @@ Discovery discover(const std::string& prefix, const std::string& base,
             } else add(key, key == "offset" ? "number" : "sensor");
         }
         if (state.contains("offset")) add("restart", "button");
-        json config{{"device", {{"identifiers", json::array({id})}, {"name", name}}},
+        json config{{"device", {{"identifiers", json::array({identifier})}, {"name", name}}},
                     {"origin", {{"name", "Local Audio"}, {"sw_version", MANAGER_VERSION}}},
-                    {"availability_topic", base + "/bridge/availability"}, {"components", components}};
-        retained[prefix + "/device/" + id + "/config"] = config.dump(-1, ' ', false, json::error_handler_t::replace);
+                    {"availability_topic", topics.availability()}, {"components", components}};
+        retained[topics.prefix + "/device/" + identifier + "/config"] =
+            config.dump(-1, ' ', false, json::error_handler_t::replace);
         retained[root + "/state"] = state.dump(-1, ' ', false, json::error_handler_t::replace);
     };
     std::string env = status.at("ingress_only").get<bool>() ? "addon" : "standalone";
@@ -132,7 +151,9 @@ struct MqttBridge::Session : std::enable_shared_from_this<Session> {
     asio::steady_timer timer;
     Snapshot snapshot;
     Dispatch dispatch;
-    std::string host, base, prefix, availability;
+    std::string host;
+    MqttTopics topics;
+    std::string availability;
     int port;
     json status;
     RetainedPublishCache cache;
@@ -144,10 +165,11 @@ struct MqttBridge::Session : std::enable_shared_from_this<Session> {
     std::condition_variable ack;
     int offline_mid{};
 
-    Session(MqttBridge& bridge, const json& config)
+    Session(MqttBridge& bridge, const json& config, std::string installation)
         : io(bridge.io_), resolving(bridge.resolving_), timer(io), snapshot(bridge.snapshot_),
-          dispatch(bridge.dispatch_), host(config.at("host")), base(config.at("base_topic")),
-          prefix(config.at("discovery_prefix")), availability(base + "/bridge/availability"),
+          dispatch(bridge.dispatch_), host(config.at("host")),
+          topics{config.at("discovery_prefix"), config.at("base_topic"), std::move(installation)},
+          availability(topics.availability()),
           port(config.at("port")), status{{"status", "connecting"}, {"broker", host + ":" + std::to_string(port)}} {
         static const int init = mosquitto_lib_init();
         if (init) throw std::runtime_error("MQTT init failed");
@@ -244,13 +266,13 @@ struct MqttBridge::Session : std::enable_shared_from_this<Session> {
         status["status"] = "connected";
         status.erase("error");
         cache = {};
-        mosquitto_subscribe(client.get(), nullptr, (base + "/+/+/set").c_str(), 1);
+        mosquitto_subscribe(client.get(), nullptr, (topics.root() + "/+/+/set").c_str(), 1);
         publish(availability, "online");
         refresh();
     }
 
     void refresh() {
-        discovery = snapshot(prefix, base);
+        discovery = snapshot(topics);
         cache.update(std::move(discovery.retained), [this](auto& t, auto& v) { return publish(t, v); });
         timer.expires_after(1s);
         timer.async_wait([weak = weak_from_this()](auto ec) {
@@ -282,7 +304,7 @@ void MqttBridge::reload(const std::filesystem::path& file) {
     try {
         auto config = mqtt_config(file);
         if (!config.at("enabled").get<bool>()) return;
-        session_ = std::make_shared<Session>(*this, config);
+        session_ = std::make_shared<Session>(*this, config, mqtt_installation(file.parent_path().parent_path()));
         session_->connect();
     } catch (const std::exception&) {
         session_.reset();

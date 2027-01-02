@@ -179,11 +179,11 @@ HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr
                   std::make_shared<ProcessSupervisor>(io, logs_, [](int) {})),
       acceptor_(io, {asio::ip::make_address(config_.host), config_.port}),
       advanced_(io, config_, *supervisor_, audio_worker_, audio_, logs_),
-      mqtt_(io, [this](const auto& prefix, const auto& base) {
+      mqtt_(io, [this](const MqttTopics& topics) {
           json state{{"mode", advanced_.mode()}, {"ingress_only", config_.ingress_only},
                      {"mock_hardware", config_.mock_hardware},
                      {"ready", basic_mode() || advanced_.triggers_ready()}, {"triggers", advanced_.trigger_state()}};
-          return discover(prefix, base, state, players());
+          return discover(topics, state, players());
       }, [this, &io](MqttCommand cmd) {
           if (config_.ingress_only)
               asio::co_spawn(io, advanced_.request(cmd.method, cmd.path, "", cmd.body.dump()), asio::detached);

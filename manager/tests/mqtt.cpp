@@ -33,11 +33,12 @@ TEST_CASE("HA device discovery maps commands only to known players and trigger c
     auto players = json::parse(R"([{"id":"desk","name":"Desk","state":"playing",
         "server_name":"MA","raw":{"clock_synced":"1","reconnect_attempts":"2","pin":"private"},
         "output_delay_ms":55}])");
-    auto ha = discover("ha", "test", status, players);
+    MqttTopics topics{"ha", "test", "kitchen"};
+    auto ha = discover(topics, status, players);
     auto components = [&](std::string id) {
-        auto payload = json::parse(ha.retained.at("ha/device/" + id + "/config"));
-        REQUIRE(payload["device"]["identifiers"][0] == id);
-        REQUIRE(payload["availability_topic"] == "test/bridge/availability");
+        auto payload = json::parse(ha.retained.at("ha/device/kitchen_" + id + "/config"));
+        REQUIRE(payload["device"]["identifiers"][0] == "kitchen_" + id);
+        REQUIRE(payload["availability_topic"] == "test/kitchen/bridge/availability");
         return payload.at("components");
     };
     auto bridge = components("mra_bridge_addon");
@@ -48,7 +49,7 @@ TEST_CASE("HA device discovery maps commands only to known players and trigger c
     auto offset = player.at("mra_player_desk_offset");
     REQUIRE(offset["platform"] == "number");
     REQUIRE(offset["max"] == 5000);
-    auto state = json::parse(ha.retained.at("test/mra_player_desk/state"));
+    auto state = json::parse(ha.retained.at("test/kitchen/mra_player_desk/state"));
     REQUIRE(state["offset"] == 55);
     REQUIRE(state["clock_synced"] == "ON");
     REQUIRE(state.dump().find("private") == std::string::npos);
@@ -63,7 +64,7 @@ TEST_CASE("HA device discovery maps commands only to known players and trigger c
     auto restart = ha.command(player.at("mra_player_desk_restart").at("command_topic"), "PRESS").value();
     REQUIRE(restart.method == "POST");
     REQUIRE(restart.path == "/api/players/desk/restart");
-    REQUIRE_FALSE(ha.command("test/mra_player_missing/restart/set", "PRESS"));
+    REQUIRE_FALSE(ha.command("test/kitchen/mra_player_missing/restart/set", "PRESS"));
     auto amp = components("mra_amp_HID_ABCDEF01_1");
     REQUIRE(amp.size() == 4);
     auto sw = amp.at("mra_amp_HID_ABCDEF01_1_override");
@@ -80,7 +81,7 @@ TEST_CASE("HA device discovery maps commands only to known players and trigger c
     SECTION("standalone cannot command players or amplifiers") {
         status["ingress_only"] = false;
     }
-    ha = discover("ha", "test", status, players);
+    ha = discover(topics, status, players);
     REQUIRE(ha.routes.empty());
     auto sensors = components("mra_player_desk");
     REQUIRE(sensors.contains("mra_player_desk_state"));
@@ -91,10 +92,37 @@ TEST_CASE("HA device discovery maps commands only to known players and trigger c
     REQUIRE_FALSE(zone.contains("mra_amp_HID_ABCDEF01_1_override"));
 }
 
+TEST_CASE("Installations sharing MQTT settings have disjoint discovery, state and controls") {
+    char dir[] = "/tmp/mqtt-id-XXXXXX";
+    std::filesystem::path root = mkdtemp(dir);
+    MqttTopics first{"ha", "audio", mqtt_installation(root / "a")};
+    MqttTopics second{"ha", "audio", mqtt_installation(root / "b")};
+    REQUIRE(mqtt_installation(root / "a") == first.installation);
+    std::filesystem::remove_all(root);
+    auto status = json::parse(R"({"mode":"advanced","ready":true,"mock_hardware":true,
+        "ingress_only":true,"triggers":{"boards":[]}})");
+    auto players = json::parse(R"([{"id":"basic"}])");
+    auto a = discover(first, status, players);
+    auto b = discover(second, status, players);
+    for (const auto& [topic, value] : a.retained) {
+        REQUIRE_FALSE(b.retained.contains(topic));
+        if (!topic.ends_with("/config")) continue;
+        auto other = topic;
+        other.replace(other.find(first.installation), first.installation.size(), second.installation);
+        auto left = json::parse(value);
+        auto right = json::parse(b.retained.at(other));
+        REQUIRE(left["device"]["identifiers"] != right["device"]["identifiers"]);
+        for (auto& [key, component] : left["components"].items())
+            REQUIRE(component["unique_id"] != right["components"].at(key)["unique_id"]);
+    }
+    for (const auto& [topic, path] : a.routes) REQUIRE_FALSE(b.routes.contains(topic));
+}
+
 TEST_CASE("MQTT environment overrides YAML without exposing credentials in status") {
     char dir[] = "/tmp/mqtt-XXXXXX";
     std::filesystem::path root = mkdtemp(dir);
-    auto file = root / "mqtt.yaml";
+    std::filesystem::create_directory(root / "advanced");
+    auto file = root / "advanced/mqtt.yaml";
     std::ofstream(file) << "host: saved\nport: 1884\nusername: user\npassword: saved-password\n";
     struct Environment {
         std::map<std::string, std::optional<std::string>> previous;
