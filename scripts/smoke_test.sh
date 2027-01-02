@@ -2227,7 +2227,7 @@ check_output_names_that_did_not() {
 # add-on actually has. Asking for the host's namespace in CI would put the player's port on the
 # runner, which is a collision this suite has no way to arbitrate.
 check_confined_stop() {
-    local container
+    local container port=8096
     step 'stopping under the add-on AppArmor profile'
 
     if ! apparmor_available; then
@@ -2253,6 +2253,13 @@ check_confined_stop() {
     healthcheck "$container" >/dev/null ||
         fail 'the health check does not pass confined -- Docker would call the add-on unhealthy'
     pass 'the health check passes under the profile'
+
+    if [ "$MODE" = addon ]; then port=$INGRESS_PORT; fi
+    docker exec "$container" curl -fsS --max-time 5 --noproxy '*' \
+        "http://127.0.0.1:$port/api/triggers/discover" |
+        docker exec -i "$container" jq -e 'type == "array"' >/dev/null ||
+        fail 'confined relay discovery failed to initialize libusb'
+    pass 'relay discovery initializes libusb under the profile'
 
     # Both daemons have dropped to their own users by now, which is the whole of what makes this
     # stop different: signalling them is a CAP_KILL the outer profile has to grant.

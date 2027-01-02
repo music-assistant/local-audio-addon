@@ -1,9 +1,31 @@
 #include "triggers/engine.h"
+#include "triggers/hardware.h"
 #include <catch2/catch_test_macros.hpp>
 
 using namespace manager::triggers;
 using nlohmann::json;
 using namespace std::chrono_literals;
+
+struct RelayFixture {
+    char dir[40] = "/tmp/manager-triggers-XXXXXX";
+    std::filesystem::path path = std::filesystem::path(mkdtemp(dir)) / "triggers.yaml";
+    boost::asio::thread_pool pool{0};
+    std::shared_ptr<manager::LogStore> logs = std::make_shared<manager::LogStore>();
+    json live;
+    ~RelayFixture() { std::filesystem::remove_all(dir); }
+};
+
+TEST_CASE_METHOD(RelayFixture, "FTDI initialization failures are visible in manager logs") {
+    Engine engine(pool, path, true, [&](json state) { live = std::move(state); },
+        [](const json&, bool) -> std::unique_ptr<IRelayBoard> { throw FtdiError("Cannot initialize FTDI/libusb"); },
+        logs);
+    engine.request("PUT", "/api/triggers/enabled", {{"enabled", true}}, true);
+    auto board = discover(true).front();
+    engine.request("POST", "/api/triggers/boards", board, true);
+    REQUIRE(live["boards"][0]["connected"] == false);
+    REQUIRE(logs->recent().size() == 1);
+    REQUIRE(logs->recent().front().message.find("FTDI/libusb") != std::string::npos);
+}
 
 TEST_CASE("Trigger union cancels a delayed start and counts down only after the last stop") {
     Channel ch;

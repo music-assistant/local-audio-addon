@@ -65,6 +65,8 @@ profile local_audio flags=(attach_disconnected,mediate_deleted) {
 
   # bashio's option fetch is an HTTP call to the Supervisor, and hostname
   # resolution for it needs the datagram pair.
+  # libusb's udev monitor listens for USB hotplug notifications.
+  network netlink raw,
   network inet stream,
   network inet6 stream,
   network inet dgram,

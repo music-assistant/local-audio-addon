@@ -6,6 +6,9 @@
 #include <string_view>
 
 namespace manager::triggers {
+struct FtdiError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 nlohmann::json discover_hardware();
 std::unique_ptr<IRelayBoard> open_hardware(const nlohmann::json& board);
 

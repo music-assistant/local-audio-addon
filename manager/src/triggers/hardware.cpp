@@ -101,7 +101,7 @@ public:
         auto* ctx = device.get();
         if (ftdi_usb_open_dev(ctx, usb) < 0 ||
             ftdi_set_bitmode(ctx, channels == 4 ? 0xaa : 0xff, BITMODE_SYNCBB) < 0)
-            throw std::runtime_error("Cannot initialize FTDI relay");
+            throw FtdiError("Cannot initialize FTDI relay");
         // Until open succeeds the caller must free the device list before the USB context.
         device_ = std::move(device);
     }
@@ -116,6 +116,10 @@ public:
         pins = on ? pins | mask : pins & ~mask;
         if (ftdi_write_data(device_.get(), &pins, 1) != 1)
             throw std::runtime_error("Cannot write FTDI relay");
+        // Synchronous bitbang samples one byte for each output byte.
+        uint8_t sample{};
+        if (ftdi_read_data(device_.get(), &sample, 1) != 1)
+            throw std::runtime_error("Cannot drain FTDI relay sample");
     }
 };
 
@@ -298,11 +302,12 @@ struct Scan {
 
     std::unique_ptr<IRelayBoard> ftdi() {
         Ftdi ctx(ftdi_new(), ftdi_free);
-        if (!ctx) return {};
+        if (!ctx) throw FtdiError("Cannot initialize FTDI/libusb; check USB and netlink permissions");
         ftdi_device_list* list = nullptr;
         int found_count = ftdi_usb_find_all(ctx.get(), &list, 0x0403, 0x6001);
         std::unique_ptr<ftdi_device_list, decltype(&ftdi_list_free2)> devices(list, ftdi_list_free2);
-        if (found_count < 1) return {};
+        if (found_count < 0) throw FtdiError("Cannot enumerate FTDI USB devices");
+        if (!found_count) return {};
         libusb_device* selected = nullptr;
         for (auto* item = list; item; item = item->next) {
             // Reading sysfs descriptors avoids claiming/resetting adapters during discovery.

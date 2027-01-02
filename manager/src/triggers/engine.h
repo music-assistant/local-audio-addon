@@ -1,6 +1,7 @@
 #pragma once
 #include "audio_api.h"
 #include "board.h"
+#include "log_store.h"
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/thread_pool.hpp>
 #include <set>
@@ -28,6 +29,7 @@ class Engine {
     bool mock_;
     using Factory = std::function<std::unique_ptr<IRelayBoard>(const Json&, bool)>;
     Factory open_;
+    std::shared_ptr<LogStore> logs_;
     std::function<void(Json)> publish_;
     Json config_ = {{"enabled", false}, {"boards", Json::array()}};
     std::map<std::string, Board> boards_;
@@ -39,7 +41,7 @@ class Engine {
     Json snapshot(bool private_fields) const;
 public:
     Engine(boost::asio::thread_pool&, std::filesystem::path, bool mock, std::function<void(Json)>,
-           Factory factory = open_board);
+           Factory factory = open_board, std::shared_ptr<LogStore> logs = {});
     void start();
     void shutdown();
     void playback(std::string id, std::string sink, bool playing);

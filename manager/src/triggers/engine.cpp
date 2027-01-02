@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "hardware.h"
 #include "atomic_yaml.h"
 #include "instances.h"
 #include <algorithm>
@@ -128,9 +129,9 @@ void Engine::Board::behavior(const std::string& mode) {
 }
 
 Engine::Engine(boost::asio::thread_pool& pool, std::filesystem::path path, bool mock,
-               std::function<void(json)> publish, Factory factory)
+               std::function<void(json)> publish, Factory factory, std::shared_ptr<LogStore> logs)
     : path_(std::move(path)), mock_(mock), open_(std::move(factory)),
-      publish_(std::move(publish)), timer_(pool) {}
+      logs_(std::move(logs)), publish_(std::move(publish)), timer_(pool) {}
 
 void Engine::connect(const json& config) {
     auto& board = boards_[config.at("id").get<std::string>()];
@@ -145,6 +146,9 @@ void Engine::connect(const json& config) {
             ch.active = false;
             if (ch.forced) board.set(i, true);
         }
+    } catch (const FtdiError& error) {
+        if (logs_) logs_->append({{}, "error", "triggers", config.at("id"), error.what()});
+        board.driver.reset();
     } catch (const std::exception&) {
         board.driver.reset();
     }
@@ -340,6 +344,9 @@ AudioResponse Engine::request(std::string_view method, std::string_view path, co
     }
     refresh();
     return {200, snapshot(true), true};
+} catch (const FtdiError& error) {
+    if (logs_) logs_->append({{}, "error", "triggers", "discovery", error.what()});
+    return {503, {{"error", error.what()}}};
 } catch (const json::exception&) {
     return {400};
 } catch (const std::invalid_argument&) {

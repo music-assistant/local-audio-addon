@@ -24,7 +24,7 @@ Advanced::Advanced(asio::io_context& io, const ConfigPaths& paths, ProcessSuperv
                   trigger_state_ = state;
                   if (progress_) progress_();
               });
-          }) {
+          }, triggers::open_board, logs_) {
     try {
         active_ = AtomicYaml::advanced(paths.config());
     } catch (const std::exception& error) {
