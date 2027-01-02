@@ -78,6 +78,7 @@ MockAudioBackend::MockAudioBackend() {
           {"output:analog-surround-71","7.1"}, {"off","Off"}}, {"analog-output-lineout"}}
     };
     for (const auto& card : data_.cards) data_.sinks.push_back(mock_sink(card));
+    data_.default_sink = data_.sinks.front().name;
     data_.sources.push_back({"alsa_input.usb-LineIn", "USB Line In", false, {{"device.bus","usb"}}});
 }
 
@@ -120,6 +121,8 @@ bool MockAudioBackend::set_card_profile(const std::string& name, const std::stri
     card->active_profile = profile;
     std::erase_if(data_.sinks, [&](const Sink& s) { return s.card == card->index; });
     if (profile != "off") data_.sinks.push_back(mock_sink(*card));
+    if (!find(data_.default_sink))
+        data_.default_sink = data_.sinks.empty() ? "" : data_.sinks.front().name;
     return true;
 }
 

@@ -33,6 +33,17 @@ std::string hid_command(const input_event& event, const PlayerStatusKv& status) 
         volume + (event.code == KEY_VOLUMEUP ? 5 : -5), 0, 100));
 }
 
+bool hid_matches_output(const AudioSnapshot& audio, const std::string& key, const std::string& device) {
+    // A promoted player without an explicit device follows Pulse's default by name.
+    const auto& name = device.empty() ? audio.default_sink : device;
+    if (name.empty()) return false;
+    for (const auto& sink : audio.sinks) {
+        auto sink_key = sink_id(audio, sink).key;
+        if (sink.name == name || (!device.empty() && sink_key == device)) return sink_key == key;
+    }
+    return false;
+}
+
 static std::string attribute(const fs::path& path) {
     std::ifstream file(path);
     std::string value;

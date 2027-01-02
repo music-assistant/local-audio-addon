@@ -80,6 +80,20 @@ struct AudioManager : Directory {
 };
 }
 
+TEST_CASE("HID routes a promoted player only to the current Pulse default output") {
+    auto audio = MockAudioBackend().snapshot();
+    const auto& dac = audio.sinks.front();
+    auto key = sink_id(audio, dac).key;
+    REQUIRE(hid_matches_output(audio, key, ""));
+    audio.default_sink = audio.sinks.back().name;
+    REQUIRE_FALSE(hid_matches_output(audio, key, ""));
+    REQUIRE(hid_matches_output(audio, sink_id(audio, audio.sinks.back()).key, ""));
+    REQUIRE(hid_matches_output(audio, key, dac.name));
+    REQUIRE(hid_matches_output(audio, key, key));
+    audio.default_sink.clear();
+    REQUIRE_FALSE(hid_matches_output(audio, key, ""));
+}
+
 TEST_CASE_METHOD(AudioManager, "MQTT commands wait for startup, run in order and continue after failure") {
     using namespace std::chrono_literals;
     Instance player;

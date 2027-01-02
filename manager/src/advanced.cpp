@@ -97,8 +97,7 @@ fs::path Advanced::hid_target(const std::string& key) const {
     fs::path target;
     for (auto& [id, player] : items_) {
         if (player.source || !player.enabled || player.waiting || !supervisor_.managed(id)) continue;
-        auto sink = find_sink(devices_, player.device);
-        if (!sink || sink_id(devices_.audio, *sink).key != key) continue;
+        if (!hid_matches_output(devices_.audio, key, player.device)) continue;
         if (!target.empty()) return {}; // Never guess between two players on the same output.
         target = store_.socket(player);
     }

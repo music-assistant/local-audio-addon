@@ -8,6 +8,7 @@
 
 namespace manager {
 std::string hid_command(const input_event&, const PlayerStatusKv&);
+bool hid_matches_output(const AudioSnapshot&, const std::string& key, const std::string& device);
 bool matches_usb_input(const Identity&, const std::filesystem::path& event,
                        const std::filesystem::path& sound = "/sys/class/sound");
 
