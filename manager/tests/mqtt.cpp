@@ -61,7 +61,7 @@ TEST_CASE("MQTT reconnect replays active devices and retries unacknowledged remo
 
 TEST_CASE("MQTT topic changes and disabling clean up the previous installation's retained data") {
     auto state = json::parse(R"({"mode":"advanced","ready":true,"mock_hardware":true,
-        "ingress_only":true,"triggers":{"boards":[]}})");
+        "ingress_only":true,"read_only":false,"triggers":{"boards":[]}})");
     auto players = json::parse(R"([{"id":"desk"}])");
     MqttTopics topics{"ha", "audio", "kitchen"};
     RetainedPublishCache cache;
@@ -95,7 +95,7 @@ TEST_CASE("MQTT topic changes and disabling clean up the previous installation's
 
 TEST_CASE("HA device discovery maps commands only to known players and trigger channels") {
     auto status = json::parse(R"({
-        "ready":true,"mock_hardware":false,"ingress_only":true,"mode":"advanced",
+        "ready":true,"mock_hardware":false,"ingress_only":true,"read_only":false,"mode":"advanced",
         "triggers":{"boards":[{"id":"HID:ABCDEF01","connected":true,"channels":[
             {"power":true,"override":false,"scheduled_off_time":123}]}]}})");
     auto players = json::parse(R"([{"id":"desk","name":"Desk","state":"playing",
@@ -146,8 +146,10 @@ TEST_CASE("HA device discovery maps commands only to known players and trigger c
     SECTION("Basic Mode keeps telemetry but cannot command players") {
         status["mode"] = "basic";
     }
-    SECTION("standalone cannot command players or amplifiers") {
+    SECTION("standalone only publishes commands with write access") {
         status["ingress_only"] = false;
+        REQUIRE_FALSE(discover(topics, status, players).routes.empty());
+        status["read_only"] = true;
     }
     ha = discover(topics, status, players);
     REQUIRE(ha.routes.empty());
@@ -168,7 +170,7 @@ TEST_CASE("Installations sharing MQTT settings have disjoint discovery, state an
     REQUIRE(mqtt_installation(root / "a") == first.installation);
     std::filesystem::remove_all(root);
     auto status = json::parse(R"({"mode":"advanced","ready":true,"mock_hardware":true,
-        "ingress_only":true,"triggers":{"boards":[]}})");
+        "ingress_only":true,"read_only":false,"triggers":{"boards":[]}})");
     auto players = json::parse(R"([{"id":"basic"}])");
     auto a = discover(first, status, players);
     auto b = discover(second, status, players);

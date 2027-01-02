@@ -8,6 +8,7 @@ add_compile_options(-Wall -Wextra)
 
 find_package(Boost CONFIG REQUIRED)
 find_package(Threads REQUIRED)
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(PULSE REQUIRED IMPORTED_TARGET libpulse)
 pkg_check_modules(MQTT REQUIRED IMPORTED_TARGET libmosquitto)
@@ -24,7 +25,7 @@ add_custom_command(OUTPUT assets.inc
     COMMAND ${CMAKE_COMMAND} -DWEB=${LOCAL_AUDIO_WEB_DIR} -DGZIP=${GZIP} -P ${CMAKE_CURRENT_SOURCE_DIR}/embed.cmake
     DEPENDS ${assets} asset-list.txt embed.cmake VERBATIM)
 add_library(manager STATIC src/config_paths.cpp src/atomic_yaml.cpp src/log_store.cpp
-    src/embedded_assets.cpp assets.inc src/http_server.cpp src/control_socket.cpp
+    src/embedded_assets.cpp assets.inc src/http_server.cpp src/web_auth.cpp src/control_socket.cpp
     src/process_supervisor.cpp src/audio_backend.cpp src/audio_pulse.cpp
     src/alsa_capabilities.cpp src/device_store.cpp src/audio_api.cpp
     src/custom_sinks.cpp src/default_pa_parser.cpp src/instances.cpp src/advanced.cpp
@@ -32,7 +33,7 @@ add_library(manager STATIC src/config_paths.cpp src/atomic_yaml.cpp src/log_stor
     src/triggers/board.cpp src/triggers/hardware.cpp src/triggers/engine.cpp)
 target_include_directories(manager PUBLIC src PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_definitions(manager PRIVATE MANAGER_VERSION="${PROJECT_VERSION}")
-target_link_libraries(manager PUBLIC Boost::headers Threads::Threads
+target_link_libraries(manager PUBLIC Boost::headers Threads::Threads OpenSSL::Crypto
     nlohmann_json::nlohmann_json yaml-cpp::yaml-cpp PkgConfig::PULSE PkgConfig::RELAYS PkgConfig::MQTT)
 add_executable(local-audio-manager src/main.cpp)
 target_link_libraries(local-audio-manager PRIVATE manager)

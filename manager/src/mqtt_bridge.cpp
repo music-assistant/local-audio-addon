@@ -74,7 +74,7 @@ std::string mqtt_installation(const std::filesystem::path& data) {
 
 Discovery discover(const MqttTopics& topics, const json& status, const json& players) {
     Discovery result;
-    const bool controls = status.at("ingress_only").get<bool>() && status.at("mode") == "advanced";
+    const bool controls = !status.at("read_only").get<bool>() && status.at("mode") == "advanced";
     auto device = [&](const std::string& id, const std::string& name, json state,
                       const std::string& route = "") {
         auto identifier = topics.installation + "_" + id;

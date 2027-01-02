@@ -35,10 +35,15 @@ ConfigPaths ConfigPaths::parse(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string arg(argv[i]);
         if (arg == "--ingress-only") config.ingress_only = true;
+        else if (arg == "--allow-local-admin") config.allow_local_admin = true;
         else if (arg == "--optional-http") config.optional_http = true;
         else if (arg == "--mock-hardware") config.mock_hardware = true;
         else if (++i == argc) throw std::invalid_argument("Missing value: " + arg);
         else if (arg == "--listen-host") config.host = argv[i];
+        else if (arg == "--web-token-file") {
+            if (!*argv[i]) throw std::invalid_argument("Missing web token file");
+            config.web_token_file = argv[i];
+        }
         else if (arg == "--listen-port") {
             config.port = parse_port(argv[i]);
             explicit_port = true;
@@ -66,6 +71,9 @@ ConfigPaths ConfigPaths::parse(int argc, char** argv) {
         else throw std::invalid_argument("Unknown flag: " + arg);
     }
     if (auto port = std::getenv("WEB_PORT"); port && !explicit_port) config.port = parse_port(port);
+    if (!config.ingress_only && config.allow_local_admin && !config.token_required() &&
+        config.host != "127.0.0.1" && config.host != "::1")
+        throw std::invalid_argument("WEB_ALLOW_LOCAL_ADMIN requires loopback WEB_HOST or WEB_ADMIN_TOKEN");
     if (basic.uid.has_value() != basic.gid.has_value())
         throw std::invalid_argument("Specify both --basic-uid and --basic-gid");
     if (basic.state_dir.empty()) basic.state_dir = config.state();

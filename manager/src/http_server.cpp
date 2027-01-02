@@ -27,11 +27,15 @@ bool IngressGuard::allows(const asio::ip::address& peer) {
         || peer == asio::ip::make_address_v4("172.30.32.2");
 }
 
-json HttpServer::status() const {
+static json access_status(bool required, bool authenticated) {
+    return {{"read_only", !authenticated}, {"auth_required", required}, {"authenticated", authenticated}};
+}
+
+json HttpServer::status(bool authenticated) const {
     uint64_t total{}, resident{};
     std::ifstream("/proc/self/statm") >> total >> resident;
     auto uptime = std::chrono::steady_clock::now() - started_;
-    return {{"version", MANAGER_VERSION},
+    json result{{"version", MANAGER_VERSION},
             {"mode", advanced_.mode()},
             {"startup", advanced_.startup()},
             {"mqtt", mqtt_.status()},
@@ -42,7 +46,9 @@ json HttpServer::status() const {
             {"players_count", advanced_.player_count()},
             {"basic_player", basic_mode() ? supervisor_->basic_summary() : json(nullptr)},
             {"uptime_seconds", uptime / 1s}, {"rss_bytes", resident * sysconf(_SC_PAGESIZE)},
-            {"read_only", !config_.ingress_only}, {"mock_hardware", config_.mock_hardware}};
+            {"mock_hardware", config_.mock_hardware}};
+    result.update(access_status(config_.token_required(), authenticated));
+    return result;
 }
 
 static std::string decode(std::string_view value) {
@@ -88,6 +94,7 @@ class Stream : public std::enable_shared_from_this<Stream> {
     ws::stream<beast::tcp_stream> socket_;
     asio::steady_timer timer_{socket_.get_executor()};
     HttpServer& server_;
+    std::function<bool()> authenticated_;
     std::shared_ptr<LogStore> logs_;
     size_t subscription_{};
     std::weak_ptr<ProcessSupervisor> viewer_;
@@ -113,7 +120,7 @@ class Stream : public std::enable_shared_from_this<Stream> {
     }
 
     void snapshot() {
-        auto status = server_.status();
+        auto status = server_.status(authenticated_());
         status["players"] = server_.players();
         send(status);
         timer_.expires_after(1s);
@@ -126,8 +133,10 @@ public:
     void progress() { snapshot(); }
     void devices_changed() { send({{"type", "devices_changed"}}); }
 
-    Stream(beast::tcp_stream socket, HttpServer& server, std::shared_ptr<LogStore> logs)
-        : socket_(std::move(socket)), server_(server), logs_(std::move(logs)) {}
+    Stream(beast::tcp_stream socket, HttpServer& server, std::shared_ptr<LogStore> logs,
+           std::function<bool()> authenticated)
+        : socket_(std::move(socket)), server_(server), authenticated_(std::move(authenticated)),
+          logs_(std::move(logs)) {}
     ~Stream() {
         if (auto supervisor = viewer_.lock()) supervisor->status_client(false);
         if (subscription_) logs_->unsubscribe(subscription_);
@@ -173,18 +182,19 @@ public:
 
 HttpServer::HttpServer(asio::io_context& io, ConfigPaths config, std::shared_ptr<LogStore> logs,
                        std::shared_ptr<ProcessSupervisor> supervisor)
-    : config_(std::move(config)), logs_(std::move(logs)),
+    : config_(std::move(config)), auth_(config_), logs_(std::move(logs)),
       supervisor_(supervisor ? std::move(supervisor) :
                   std::make_shared<ProcessSupervisor>(io, logs_, [](int) {})),
       acceptor_(io, {asio::ip::make_address(config_.host), config_.port}),
       advanced_(io, config_, *supervisor_, audio_worker_, audio_, logs_),
       mqtt_(io, [this](const MqttTopics& topics) {
           json state{{"mode", advanced_.mode()}, {"ingress_only", config_.ingress_only},
+                     {"read_only", !config_.writable()},
                      {"mock_hardware", config_.mock_hardware},
                      {"ready", basic_mode() || advanced_.triggers_ready()}, {"triggers", advanced_.trigger_state()}};
           return discover(topics, state, players());
       }, [this](MqttCommand cmd) {
-          if (config_.ingress_only) advanced_.enqueue_mqtt(std::move(cmd));
+          if (config_.writable()) advanced_.enqueue_mqtt(std::move(cmd));
       }) {
     auto notify = [this, &io, viewers = viewers_](bool hardware) {
         asio::post(io, [this, viewers, hardware] {
@@ -215,7 +225,6 @@ HttpServer::~HttpServer() {
 
 asio::awaitable<AudioResponse> HttpServer::audio_request(std::string_view method,
                                                         std::string path, std::string_view body) {
-    if (!config_.ingress_only && path == "/api/sinks/import/scan") co_return AudioResponse{403};
     co_return audio_->request(method, path, body);
 }
 
@@ -266,10 +275,45 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
         auto split = target.find('?');
         auto path = target.substr(0, split);
         auto method = request.method();
-        bool mutation = method == http::verb::put || method == http::verb::post ||
-                        method == http::verb::delete_ || method == http::verb::patch;
-        if (forbidden || (mutation && !config_.ingress_only)) response.result(http::status::forbidden);
-        else if (path == "/api/logs" && method == http::verb::delete_) {
+        const bool required = config_.token_required();
+        std::string_view authorization = request[http::field::authorization];
+        std::string_view cookies = request[http::field::cookie];
+        const bool bearer = required && authorization.starts_with("Bearer ") &&
+                            auth_.verify(authorization.substr(7));
+        // A local listener may also receive browser requests for a rebound external hostname.
+        std::string host(request[http::field::host]);
+        auto hostname = host.substr(0, host.find(':', host.starts_with("[::1]") ? 5 : 0));
+        const bool local = config_.allow_local_admin &&
+            (hostname == "127.0.0.1" || hostname == "[::1]" || hostname == "localhost");
+        const bool trusted = required ? bearer : (config_.ingress_only || local);
+        const bool authenticated = trusted || (required && auth_.session(cookies));
+        auto denied = required ? http::status::unauthorized : http::status::forbidden;
+        const bool mutation = method != http::verb::get;
+        std::string_view origin = request[http::field::origin];
+        const bool cross_origin = !origin.empty() && origin != "http://" + host && origin != "https://" + host;
+        if (forbidden || (!config_.ingress_only && mutation && cross_origin && !bearer))
+            response.result(http::status::forbidden);
+        else if (required && path == "/api/auth/login" && method == http::verb::post) {
+            auto body = json::parse(request.body(), nullptr, false);
+            if (!body.contains("token") || !body["token"].is_string() ||
+                !auth_.verify(body["token"].get_ref<const std::string&>()))
+                response.result(http::status::unauthorized);
+            else {
+                response.set(http::field::set_cookie, auth_.login());
+                response.body() = access_status(true, true).dump();
+            }
+            response.set(http::field::cache_control, "no-store");
+        } else if (!authenticated && (mutation || path.starts_with("/api/diagnostics/")))
+            response.result(denied);
+        else if (required && path == "/api/auth/logout" && method == http::verb::post) {
+            response.set(http::field::set_cookie, auth_.logout(cookies));
+            response.set(http::field::cache_control, "no-store");
+            response.body() = access_status(true, false).dump();
+        } else if ((path == "/api/status" || path == "/api/auth/status") && !mutation) {
+            response.set(http::field::cache_control, "no-store");
+            response.body() = (path == "/api/status" ? status(authenticated) :
+                               access_status(required, authenticated)).dump();
+        } else if (path == "/api/logs" && method == http::verb::delete_) {
             logs_->clear();
             response.body() = "{}";
         } else if (path == "/api/mqtt/status") {
@@ -284,7 +328,7 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
                 auto result = co_await advanced_.request(std::string(request.method_string()),
                     path.starts_with("/api/triggers/") ? decode(path) : std::string(path),
                     split == target.npos ? "" : decode(target.substr(split + 1)),
-                    request.body());
+                    request.body(), authenticated);
                 if (result.status == 200 && ((path == "/api/mqtt" && method == http::verb::put) ||
                                               path == "/api/mode/reset"))
                     mqtt_.reload(config_.config().parent_path() / "mqtt.yaml");
@@ -298,8 +342,11 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
                  path == "/api/sinks" || path.starts_with("/api/sinks/") ||
                  path == "/api/cards" || path.starts_with("/api/cards/")) {
             try {
-                auto result = co_await asio::co_spawn(audio_worker_,
-                    audio_request(request.method_string(), decode(path), request.body()), use_awaitable);
+                auto decoded = decode(path);
+                AudioResponse result{static_cast<unsigned>(denied)};
+                if (authenticated || decoded != "/api/sinks/import/scan")
+                    result = co_await asio::co_spawn(audio_worker_,
+                        audio_request(request.method_string(), std::move(decoded), request.body()), use_awaitable);
                 if (method == http::verb::delete_ && result.status == 200 && path.starts_with("/api/sinks/")) {
                     try {
                         co_await advanced_.remove_sink(result.body.at("names").at(0).get<std::string>());
@@ -315,12 +362,12 @@ asio::awaitable<void> HttpServer::serve(tcp::socket socket) {
         } else if (request.method() != http::verb::get) response.result(http::status::method_not_allowed);
         else if (ws::is_upgrade(request) && (path == "/ws/status" || path == "/ws/logs")) {
             stream.expires_never();
-            auto session = std::make_shared<Stream>(std::move(stream), *this, logs_);
+            auto session = std::make_shared<Stream>(std::move(stream), *this, logs_,
+                [this, trusted, cookie = std::string(cookies)] { return trusted || auth_.session(cookie); });
             co_await session->run(request, path == "/ws/status", supervisor_, *viewers_);
             co_return;
         } else if (path == "/api/health" || path == "/api/health/live" || path == "/api/health/ready")
             response.body() = R"({"status":"ok"})";
-        else if (path == "/api/status") response.body() = status().dump();
         else if (path == "/api/startup") response.body() = advanced_.startup().dump();
         else if (path == "/api/logs/download") {
             response.set(http::field::content_type, "text/plain; charset=utf-8");
