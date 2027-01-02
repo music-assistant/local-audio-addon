@@ -219,6 +219,7 @@ ManagedProcessSpec InstanceStore::render(const Instance& p, const std::string& s
     spec.id = p.id;
     spec.name = p.name;
     spec.port = p.port;
+    spec.redact_pairing_stderr = p.source;
     spec.restart_policy = RestartPolicy::ExponentialBackoff;
     spec.state_dir = state(p);
     spec.control_socket = socket(p);

@@ -23,6 +23,7 @@ struct ManagedProcessSpec {
     std::vector<gid_t> supplementary_groups;
     std::string home;
     std::optional<uint16_t> port;
+    bool redact_pairing_stderr{};
     std::function<void(const PlayerStatusKv&)> on_status;
 };
 

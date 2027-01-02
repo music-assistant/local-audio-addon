@@ -69,7 +69,16 @@ static int open_pipe(Pipe& reader) {
     _exit(127);
 }
 
-static asio::awaitable<void> capture(Pipe& pipe, LogStore& logs, std::string name) {
+static bool has_url_userinfo(std::string_view line) {
+    for (auto pos = line.find("://"); pos != line.npos; pos = line.find("://", pos + 3)) {
+        auto end = line.find_first_of("@/?# \t\r\n<>\"", pos + 3);
+        if (end != line.npos && line[end] == '@') return true;
+    }
+    return false;
+}
+
+static asio::awaitable<void> capture(Pipe& pipe, LogStore& logs, std::string name,
+                                     bool redact_pairing_stderr) {
     std::string buffer;
     boost::system::error_code ec;
     do {
@@ -81,14 +90,23 @@ static asio::awaitable<void> capture(Pipe& pipe, LogStore& logs, std::string nam
         buffer.erase(0, n ? n : buffer.size());
         auto lower = line;
         for (auto& c : lower) c = std::tolower(static_cast<unsigned char>(c));
-        if (lower.find("pairing code") != line.npos || lower.find("pairing_code") != line.npos ||
-            lower.find("token") != line.npos || lower.find("psk") != line.npos ||
+        const bool pairing = lower.find("pairing code") != line.npos ||
+            lower.find("pairing_code") != line.npos || lower.find("token") != line.npos;
+        const bool player_notice = lower.find("no server is paired yet. pairing token") != line.npos ||
+            lower.find("pairing token,") != line.npos ||
+            lower.find("pairing code:") != line.npos ||
+            lower.find("serving the pairing token on http://") != line.npos;
+        const bool sensitive = lower.find("psk") != line.npos ||
             lower.find("pin:") != line.npos || lower.find("pin=") != line.npos ||
             lower.starts_with("pin ") || lower.find(" pin ") != line.npos ||
-            lower.find("secret") != line.npos ||
-            lower.find("password") != line.npos || lower.find("://") != line.npos)
-            line = "[pairing credentials omitted]";
+            lower.find("secret") != line.npos || lower.find("password") != line.npos ||
+            has_url_userinfo(line);
+        constexpr auto omitted = "[pairing credentials omitted]";
+        // Only player admins pair by hand from the container log. Line-in codes
+        // belong exclusively on the pending, no-store line-in response.
+        if (sensitive || (pairing && (redact_pairing_stderr || !player_notice))) line = omitted;
         std::cerr << line << '\n';
+        if (pairing) line = omitted;
         logs.append({{}, "info", "player", name, std::move(line)});
     } while (!ec);
 }
@@ -149,7 +167,7 @@ void ProcessSupervisor::spawn(Child& child) {
     child.pipes = 2;
     child.status = {};
     for (auto pipe : {&child.out, &child.err}) {
-        asio::co_spawn(io_, capture(*pipe, *logs_, child.spec.name),
+        asio::co_spawn(io_, capture(*pipe, *logs_, child.spec.name, child.spec.redact_pairing_stderr),
             [this, &child, pipe](std::exception_ptr error) {
                 if (error) std::rethrow_exception(error);
                 pipe->close();
